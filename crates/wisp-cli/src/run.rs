@@ -170,6 +170,41 @@ fn remote_url(repo: &Repository, name: &str) -> Result<String> {
     Err(WispError::not_found(format!("remote {name:?}")))
 }
 
+fn run_login(host: &str, token_stdin: bool, user: Option<String>, scope: &str) -> CliResult {
+    use wisp_sync::credentials as creds;
+    let (_, name) = creds::origin_of(host)?;
+    let credential = if token_stdin {
+        let mut token = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut token)?;
+        let token = token.trim().to_string();
+        if token.is_empty() {
+            return Err(WispError::usage("no token on stdin"));
+        }
+        creds::HostCredential { token, user }
+    } else {
+        let discovery = creds::discover(host)?;
+        let start = creds::device_start(&discovery, scope)?;
+        eprintln!(
+            "Open {} and enter the code {}",
+            start.verification_uri, start.user_code
+        );
+        if let Some(full) = &start.verification_uri_complete {
+            eprintln!("(or open {full})");
+        }
+        eprintln!("Waiting for approval…");
+        creds::device_poll(&discovery, &start, &std::thread::sleep)?
+    };
+    let account = credential.user.clone();
+    let path = creds::store(host, credential)?;
+    Ok(Output::text(
+        json!({ "host": name, "user": account, "stored": path.display().to_string() }),
+        match &account {
+            Some(u) => format!("Signed in to {name} as {u}"),
+            None => format!("Stored a token for {name}"),
+        },
+    ))
+}
+
 fn parse_cs(s: &str) -> Result<ChangesetId> {
     s.parse()
         .map_err(|_| WispError::usage(format!("bad changeset id {s:?}")))
@@ -563,6 +598,54 @@ pub fn run(cli: Cli) -> CliResult {
                         "plain"
                     }
                 ),
+            ))
+        }
+        Command::Clone {
+            url,
+            dir,
+            r#ref,
+            origin,
+            keys,
+        } => {
+            let dest = match dir {
+                Some(d) => d.clone(),
+                None => wisp_sync::default_clone_dir(url)?,
+            };
+            let data = wisp_sync::clone_remote(
+                url,
+                &dest,
+                &unlock(&cli),
+                &wisp_sync::CloneOptions {
+                    ref_name: r#ref.clone(),
+                    origin: origin.clone(),
+                    keys: keys.clone(),
+                },
+            )?;
+            let human = format!(
+                "Cloned into {} ({} files, {} at {})",
+                dest.display(),
+                data["files"],
+                r#ref,
+                data["head"].as_str().unwrap_or("no head")
+            );
+            Ok(Output::text(data, human))
+        }
+        Command::Login {
+            host,
+            token_stdin,
+            user,
+            scope,
+        } => run_login(host, *token_stdin, user.clone(), scope),
+        Command::Logout { host } => {
+            let removed = wisp_sync::credentials::remove(host)?;
+            let (_, name) = wisp_sync::credentials::origin_of(host)?;
+            Ok(Output::text(
+                json!({ "host": name, "removed": removed }),
+                if removed {
+                    format!("Signed out of {name}")
+                } else {
+                    format!("No stored credential for {name}")
+                },
             ))
         }
         Command::Import {
@@ -1234,22 +1317,45 @@ pub fn run(cli: Cli) -> CliResult {
             let ref_name = ref_of(&repo, r#ref);
             let url = remote_url(&repo, remote)?;
             let target = wisp_sync::parse_remote_url(&url)?;
-            Ok(Output::json(wisp_sync::pull_remote(
+            let named = repo.manifest.remotes.iter().any(|r| &r.name == remote);
+            Ok(Output::json(wisp_sync::pull_remote_named(
                 &mut repo,
                 &target,
                 &ref_name,
                 &unlock(&cli),
+                named.then_some(remote.as_str()),
             )?))
         }
-        Command::Serve { stdio, http } => {
+        Command::Serve {
+            stdio,
+            http,
+            require_signatures,
+        } => {
             let unlock = unlock(&cli);
             if let Some(bind) = http {
                 let repo = open(&cli)?;
-                wisp_sync::serve_http(bind, &repo.root, &unlock)?;
+                let root = repo.root.clone();
+                drop(repo);
+                wisp_sync::serve_http_with(
+                    bind,
+                    &root,
+                    &unlock,
+                    wisp_sync::HttpOptions {
+                        require_signatures: *require_signatures,
+                        token: None,
+                    },
+                )?;
                 return Ok(Output::text(
-                    json!({ "serve": "http", "bind": bind, "pack": "/wisp/v1/pack.zst" }),
-                    format!("HTTP pack server stopped ({bind})"),
+                    json!({
+                        "serve": "http",
+                        "bind": bind,
+                        "routes": ["/wisp/v2/info", "/wisp/v2/pack.zst", "/wisp/v2/push", "/wisp/v1/pack.zst"],
+                    }),
+                    format!("HTTP replica server stopped ({bind})"),
                 ));
+            }
+            if *require_signatures {
+                return Err(WispError::usage("--require-signatures applies to --http"));
             }
             if !stdio {
                 return Err(WispError::usage("serve requires --stdio or --http <addr>"));

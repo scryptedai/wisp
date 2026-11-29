@@ -15,6 +15,7 @@ pub const TOPICS: &[(&str, &str)] = &[
     ("concurrency", "CONCURRENCY.md"),
     ("runtime", "RUNTIME.md"),
     ("extensions", "EXTENSIONS.md"),
+    ("hub", "HUB.md"),
     ("export-html", "EXPORT-HTML.md"),
     ("git", "GIT-INTEROP.md"),
     ("invariants", "INVARIANTS.md"),

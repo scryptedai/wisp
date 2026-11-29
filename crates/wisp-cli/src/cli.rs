@@ -95,6 +95,43 @@ pub enum Command {
         #[arg(long)]
         encrypt: bool,
     },
+    /// Create a new replica of a bundle from a path, file:// or http(s):// remote
+    #[command(long_about = help_text::CLONE_LONG)]
+    Clone {
+        /// Source: a bundle path, file:// URL, or http(s):// remote that speaks wisp/v2
+        url: String,
+        /// Destination directory (default: the last path segment of the URL)
+        dir: Option<PathBuf>,
+        /// Ref to pull and check out
+        #[arg(long, default_value = "main")]
+        r#ref: String,
+        /// Name recorded for the source remote
+        #[arg(long, default_value = "origin")]
+        origin: String,
+        /// Keys directory for an encrypted bundle (from `wisp backup --with-keys`)
+        #[arg(long)]
+        keys: Option<PathBuf>,
+    },
+    /// Sign in to a host and store its token for http(s) remotes
+    #[command(long_about = help_text::LOGIN_LONG)]
+    Login {
+        /// Host or URL (for example wisps.ai)
+        host: String,
+        /// Read a token from stdin instead of signing in through the browser
+        #[arg(long)]
+        token_stdin: bool,
+        /// Account name to record beside a token read from stdin
+        #[arg(long)]
+        user: Option<String>,
+        /// Scopes to request during browser sign-in
+        #[arg(long, default_value = "bundles:read bundles:write")]
+        scope: String,
+    },
+    /// Forget the stored token for a host
+    Logout {
+        /// Host or URL
+        host: String,
+    },
     /// Adopt an existing bundle: a plain directory, or --git <repo>
     Import {
         dir: Option<PathBuf>,
@@ -353,6 +390,8 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     /// `stdio://` runs the command as a subprocess and sends a **ColdPack** (same as `wisp serve --stdio`
     /// with `Hello.transport=cold_pack`), e.g. `stdio://ssh user@host 'cd /data/kb && wisp serve --stdio'`.
     Push {
+        /// Remote name or URL
+        #[arg(default_value = "origin")]
         remote: String,
         r#ref: Option<String>,
     },
@@ -361,17 +400,22 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     /// `stdio://` runs `wisp serve --stdio` on the remote and receives a **ColdPack**
     /// (`Hello.transport=cold_pack_pull`, PullRef).
     Pull {
+        /// Remote name or URL
+        #[arg(default_value = "origin")]
         remote: String,
         r#ref: Option<String>,
     },
-    /// Serve a replica (stdio push handler or dumb HTTP pack)
+    /// Serve a replica (stdio push handler or HTTP replay routes)
     #[command(long_about = help_text::SERVE_LONG)]
     Serve {
         #[arg(long)]
         stdio: bool,
-        /// Bind address for GET/PUT /wisp/v1/pack.zst (e.g. 127.0.0.1:8731)
+        /// Bind address for the HTTP replica routes (e.g. 127.0.0.1:8731)
         #[arg(long)]
         http: Option<String>,
+        /// With --http: refuse pushes that carry unsigned or badly signed changesets
+        #[arg(long)]
+        require_signatures: bool,
     },
     /// Profile findings for the ref (or one path)
     Validate {
@@ -704,6 +748,9 @@ impl Command {
         match self {
             Command::Doc { .. } => "doc",
             Command::Init { .. } => "init",
+            Command::Clone { .. } => "clone",
+            Command::Login { .. } => "login",
+            Command::Logout { .. } => "logout",
             Command::Import { .. } => "import",
             Command::Status => "status",
             Command::Runtime { .. } => "runtime",

@@ -56,8 +56,22 @@ Historical mode only (data.mode is always historical). Empty results mean no rec
 Read-only query, but opening the repo may complete pending erase. `wisp doc impact`.";
 
 pub const SERVE_LONG: &str = "\
-Replica sync transport: **ColdPack** over --stdio or dumb HTTP pack endpoint.\n\n\
-This is not an MCP server. Pair with `wisp push`/`pull` stdio:// URLs. `wisp doc extensions`.";
+Replica sync transport: **ColdPack** over --stdio, or HTTP with --http.\n\n\
+--http serves the wisp/v2 replay routes (info, pack.zst, push: fast-forward only, exit 3 as HTTP 409) \
+and the v1 whole-pack route. This is not an MCP server. `wisp doc hub`, `wisp doc extensions`.";
+
+pub const CLONE_LONG: &str = "\
+Create a new replica of a bundle, pull --ref, check it out, and record the source as a remote.\n\n\
+Sources: a bundle path, file://, or an http(s):// remote that speaks wisp/v2. A plain bundle's \
+pack carries its scope keys. An encrypted bundle needs --keys <dir>. The destination must be \
+missing or empty. `wisp doc hub`.";
+
+pub const LOGIN_LONG: &str = "\
+Store a bearer token for a host so `wisp clone`, `push`, and `pull` can use its http(s) remotes.\n\n\
+Default: browser sign-in with a device code (the host publishes /.well-known/wisp-hub.json). \
+With --token-stdin the token is read from stdin. Tokens live in credentials.toml under \
+WISP_CONFIG_DIR (default ~/.config/wisp), mode 0600, and are sent only to their own host over \
+https. WISP_HTTP_TOKEN and WISP_CREDENTIAL_HELPER take precedence. `wisp doc hub`.";
 
 pub const EXPORT_LONG: &str = "\
 Exactly one of: --git <dir>, --archive <file>, --html <dir>, or --verify <dir> on an existing export.\n\n\

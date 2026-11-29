@@ -43,6 +43,8 @@ wisp update "DESIGN.md#Risks" --base <version> --content-file risks.md -m "tight
 - Two writers on the **same section**: the second gets **exit 3** with `error.details.conflicts[0].theirs` (`actor`, `version`). It reads the section again, redoes its edit on top, and retries with the new version. `wisp apply --resolve` does the refresh for batches.
 - Lines that only accumulate (logs, running notes) use `append_section` in a `wisp apply` batch: no base version, no conflict, commit order is line order.
 
+A new document is `wisp create notes/plan.md --content-file plan.md` (or a `create_concept` op). No `--type` is needed, no frontmatter is written, and the content is cut into sections at its headings in the same commit.
+
 A section is named by id or by heading: `DESIGN.md#Risks`, or `"path": "DESIGN.md#Risks"` in a batch op, or `--after Risks` on `wisp add-section`. Headings compare without regard to case or runs of spaces. A heading that occurs more than once in the document is a usage error (exit 2, `error.details.code = "ambiguous_section"`, with the candidate ids in `error.details.sections`); name that section by id. `wisp erase` takes ids only.
 
 To learn about other writers' changes as they land, see [WATCH.md](./WATCH.md). Batch format: [APPLY.md](./APPLY.md). Conflict handling for fleets: [AGENT-WRITERS.md](./AGENT-WRITERS.md).

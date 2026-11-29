@@ -1943,7 +1943,7 @@ pub fn run(cli: Cli) -> CliResult {
             w,
         } => {
             let mut op = empty_op("create_concept", path);
-            op.r#type = Some(r#type.clone());
+            op.r#type = r#type.clone();
             if let Some(f) = frontmatter_file {
                 let text = std::fs::read_to_string(f)?;
                 let yv: serde_yaml_value::Value = serde_yaml_value::from_str(&text)?;

@@ -79,6 +79,16 @@ fn update(
     )
 }
 
+fn update_at(repo: &mut Repository, actor: &str, target: &str, base: &str, content: &str) {
+    apply(
+        repo,
+        json!({ "actor": actor, "message": "edit", "ops": [
+            { "op": "update_section", "path": target, "base_version": base, "content": content }
+        ]}),
+    )
+    .unwrap();
+}
+
 #[test]
 fn plain_markdown_is_tracked_by_section_and_left_untouched() {
     let dir = tempfile::tempdir().unwrap();
@@ -592,6 +602,70 @@ fn a_clone_is_a_markdown_bundle_of_the_same_files() {
     let out = commit(&mut copy, "edit in the copy");
     assert_eq!(out["status"]["changed"], json!(["DESIGN.md"]), "{out}");
     assert!(out["status"]["new"].as_array().unwrap().is_empty(), "{out}");
+}
+
+#[test]
+fn create_makes_a_plain_document_with_addressable_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("doc");
+    let mut repo = init(&root);
+    let text = "# Plan\n\nIntro.\n\n## Steps\n\nOne.\n";
+    apply(
+        &mut repo,
+        json!({ "actor": "agent-a/1", "message": "new document", "ops": [
+            { "op": "create_concept", "path": "notes/plan.md", "content": text }
+        ]}),
+    )
+    .unwrap();
+
+    // No type was asked for and none was written; each heading is a section at once.
+    let all = sections(&mut repo, "notes/plan");
+    let headings: Vec<&str> = all.iter().map(|s| s.1.as_str()).collect();
+    assert_eq!(headings, ["", "Plan", "Steps"]);
+    let cat = headless::cat(&mut repo, MAIN_REF, "notes/plan", None).unwrap();
+    assert!(cat["frontmatter"].as_array().unwrap().is_empty(), "{cat}");
+    repo.flush_materialize().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes/plan.md")).unwrap(),
+        text
+    );
+
+    // Another agent writes one of them by heading; a later edit on disk keeps the ids.
+    update_at(
+        &mut repo,
+        "agent-b/1",
+        "notes/plan#Steps",
+        &version_of(&all, "Steps"),
+        "\nOne, two.\n",
+    );
+    repo.flush_materialize().unwrap();
+    let on_disk = std::fs::read_to_string(root.join("notes/plan.md")).unwrap();
+    std::fs::write(
+        root.join("notes/plan.md"),
+        on_disk.replace("Intro.", "Intro, edited."),
+    )
+    .unwrap();
+    commit(&mut repo, "by hand");
+    let after = sections(&mut repo, "notes/plan");
+    assert_eq!(id_of(&after, "Steps"), id_of(&all, "Steps"));
+    assert_eq!(id_of(&after, "Plan"), id_of(&all, "Plan"));
+}
+
+#[test]
+fn okf_create_still_requires_a_type() {
+    std::env::remove_var("WISP_MASTER_KEY");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("okf");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut repo = Repository::init(&root, "0.2", &Unlock::default()).unwrap();
+    let err = apply(
+        &mut repo,
+        json!({ "actor": "agent-a/1", "message": "new", "ops": [
+            { "op": "create_concept", "path": "notes/plan.md", "content": "x\n" }
+        ]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ExitCode::Usage);
 }
 
 #[test]

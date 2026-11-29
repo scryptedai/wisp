@@ -10,6 +10,7 @@ User-visible changes to the wisp Community Release. Spec deviations and their re
 - `wisp watch [<path>[#<section>]]...` (alias `wisp subscribe`): changes to the bundle, to documents, or to single sections. `--since <cursor>` returns at once, `--wait <seconds>` blocks until the first matching change, `--follow` streams JSON lines. See [docs/WATCH.md](docs/WATCH.md).
 - A section target may name the section by heading (`DESIGN.md#Risks`) in `cat`, `update`, `remove-section`, `why`, `tokens`, `watch`, in `wisp apply` ops (`"path": "DESIGN.md#Risks"`), and in `add-section --after`. The heading must occur once in the document; a repeated heading is exit 2 with `details.code = "ambiguous_section"` and the candidate ids. `wisp erase` takes ids only.
 - `wisp feed` events carry `actor` and `at`.
+- In a plain-markdown bundle, `wisp create <path>` needs no `--type`, writes no frontmatter, and cuts `--content` into sections at its headings so each is addressable at once.
 - Library: `wisp_profile::Markdown` and the `Profile` switches `requires_frontmatter`, `writes_identity`, `generates_views`; `wisp_match::match_sections_with`, `MatchOptions`, `Decision::Aligned`, `Alignment`, `DocShape`, `match_renamed`; `wisp_engine::watch`; `wisp_engine::headless::name_sections`.
 
 - `wisp clone <url> [dir] [--ref R] [--origin NAME] [--keys DIR]`: create a replica of a bundle from a path, `file://`, or an `http(s)://` remote, pull the ref, check it out, and record the source as a remote. See [docs/HUB.md](docs/HUB.md).

@@ -633,9 +633,9 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     /// Create a concept
     Create {
         path: String,
-        /// OKF concept type (e.g. note, table)
+        /// OKF concept type (e.g. note, table). Required unless the bundle is plain markdown
         #[arg(long)]
-        r#type: String,
+        r#type: Option<String>,
         #[arg(long)]
         frontmatter_file: Option<PathBuf>,
         #[arg(long)]

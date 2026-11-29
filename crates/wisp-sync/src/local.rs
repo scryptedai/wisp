@@ -134,6 +134,23 @@ pub fn pull(
     }))
 }
 
+/// Copy every record `local` lacks from the replica at `remote_root` without moving a ref.
+/// Erasures on the remote still apply locally (deletions win).
+pub fn fetch(local: &mut Repository, remote_root: &Path, unlock: &Unlock) -> Result<Value> {
+    let remote = Repository::open(remote_root, unlock)?;
+    ensure_same_repo(local, &remote)?;
+    let stats = transfer_cold(&remote, local)?;
+    finish_deletions_mirror(&remote, local)?;
+    Ok(json!({
+        "direction": "fetch",
+        "ref_updated": false,
+        "changesets": stats.changesets,
+        "payloads": stats.payloads,
+        "tombstones": stats.tombstones,
+        "scope_keys": stats.scope_keys,
+    }))
+}
+
 fn ensure_same_repo(a: &Repository, b: &Repository) -> Result<()> {
     if a.repo_id() != b.repo_id() {
         return Err(WispError::usage(format!(
@@ -406,7 +423,7 @@ fn push_ref_fast_forward(
     }
 }
 
-fn is_ancestor(
+pub(crate) fn is_ancestor(
     conn: &rusqlite::Connection,
     ancestor: ChangesetId,
     desc: ChangesetId,

@@ -1,8 +1,10 @@
 //! `wisp-sync`: the replica protocol (§11.6).
 //!
-//! Trusted local-path push/pull and **stdio cold-pack** push/pull over JSON-lines framing.
+//! Trusted local-path push/pull, **`wisp/v2` replay** over HTTP ([`v2`], `docs/HUB.md`), and
+//! **stdio cold-pack** push/pull over JSON-lines framing.
 //! `serve --stdio` also accepts a legacy third-line local bundle path on the same machine.
 
+pub mod credentials;
 mod http;
 mod local;
 mod pack;
@@ -10,14 +12,18 @@ mod protocol;
 mod stdio;
 mod stdio_transport;
 mod transport;
+pub mod v2;
 
-pub use http::serve_http;
-pub use local::{init_trusted_replica, parse_local_url, pull, push};
+pub use http::{http_status_for, serve_http, serve_http_with, HttpHandle, HttpOptions, HttpServer};
+pub use local::{fetch, init_trusted_replica, parse_local_url, pull, push};
 pub use protocol::{client_hello_frames, server_ack_line, Message};
 pub use stdio::{
     client_pull_cold_pack, client_push_cold_pack, serve_pull_cold_pack, serve_push_cold_pack,
 };
-pub use transport::{parse_remote_url, pull_remote, push_remote, RemoteTarget};
+pub use transport::{
+    clone_remote, default_clone_dir, http_info, parse_remote_url, pull_remote, pull_remote_named,
+    push_remote, CloneOptions, RemoteTarget,
+};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 

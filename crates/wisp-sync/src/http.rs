@@ -1,7 +1,15 @@
-//! Dumb HTTP transport for cold-tier packs (`GET`/`PUT` `/wisp/v1/pack.zst`).
+//! HTTP replica server: the `wisp/v2` replay routes (`info`, `pack.zst`, `push`) and the v1
+//! whole-pack routes (`GET`/`PUT` `/wisp/v1/pack.zst`).
 
 use crate::pack::{apply_pack_bytes, pack_bytes, pack_includes_keys};
+use crate::v2::{
+    apply_pack, build_pack, remote_info, Direction, PackLimits, PackOptions, PreReceive,
+    RequireSignatures,
+};
+use serde_json::{json, Value};
+use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wisp_engine::apply;
 use wisp_engine::repo::{Repository, Unlock};
@@ -9,6 +17,9 @@ use wisp_model::*;
 use wisp_store::Ledger;
 
 const PACK_PATH: &str = "/wisp/v1/pack.zst";
+pub(crate) const V2_INFO_PATH: &str = "/wisp/v2/info";
+pub(crate) const V2_PACK_PATH: &str = "/wisp/v2/pack.zst";
+pub(crate) const V2_PUSH_PATH: &str = "/wisp/v2/push";
 
 /// Bearer token from `WISP_HTTP_TOKEN` (shared by server and HTTP sync client).
 pub fn http_bearer_token() -> Option<String> {
@@ -44,38 +55,149 @@ fn validate_http_serve_bind_policy(
     Ok(())
 }
 
-/// Block serving `GET`/`PUT` on `http://{bind}{PACK_PATH}` until the process exits.
+/// Options for the HTTP replica server.
+#[derive(Clone, Default)]
+pub struct HttpOptions {
+    /// Refuse pushes that carry unsigned or badly signed changesets.
+    pub require_signatures: bool,
+    /// Bearer token clients must present. `None` falls back to `WISP_HTTP_TOKEN`; when
+    /// neither is set the server accepts every request.
+    pub token: Option<String>,
+}
+
+/// A bound HTTP replica server: the v1 pack routes plus the `wisp/v2` replay routes.
+pub struct HttpServer {
+    server: Arc<tiny_http::Server>,
+    state: Arc<Mutex<HttpState>>,
+    addr: String,
+}
+
+/// A server running on a background thread; it stops when the handle is dropped.
+pub struct HttpHandle {
+    addr: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HttpHandle {
+    /// The bound address as `host:port`.
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+    /// `http://host:port`, usable as a remote URL.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for HttpHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl HttpServer {
+    /// Bind `bind` (use port `0` for an ephemeral port) for the bundle at `root`.
+    pub fn bind(bind: &str, root: &Path, unlock: &Unlock, options: HttpOptions) -> Result<Self> {
+        validate_http_serve_bind(bind)?;
+        let server = tiny_http::Server::http(bind)
+            .map_err(|e| WispError::internal(format!("http bind {bind}: {e}")))?;
+        let addr = server
+            .server_addr()
+            .to_ip()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|| bind.to_string());
+        Ok(HttpServer {
+            server: Arc::new(server),
+            state: Arc::new(Mutex::new(HttpState {
+                root: root.to_path_buf(),
+                unlock: unlock.clone(),
+                options,
+            })),
+            addr,
+        })
+    }
+
+    /// The bound address as `host:port`.
+    pub fn addr(&self) -> &str {
+        &self.addr
+    }
+
+    /// Serve until the process exits.
+    pub fn serve_forever(self) -> Result<()> {
+        for request in self.server.incoming_requests() {
+            if let Err(e) = dispatch(&self.state, request) {
+                eprintln!("wisp http: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Serve on a background thread until the returned handle is dropped.
+    pub fn spawn(self) -> HttpHandle {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let addr = self.addr.clone();
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match self
+                    .server
+                    .recv_timeout(std::time::Duration::from_millis(50))
+                {
+                    Ok(Some(request)) => {
+                        if let Err(e) = dispatch(&self.state, request) {
+                            eprintln!("wisp http: {e}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        HttpHandle {
+            addr,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+/// Block serving the replica routes on `http://{bind}` until the process exits.
 pub fn serve_http(bind: &str, root: &Path, unlock: &Unlock) -> Result<()> {
-    validate_http_serve_bind(bind)?;
+    serve_http_with(bind, root, unlock, HttpOptions::default())
+}
+
+/// [`serve_http`] with explicit options.
+pub fn serve_http_with(
+    bind: &str,
+    root: &Path,
+    unlock: &Unlock,
+    options: HttpOptions,
+) -> Result<()> {
     if http_bearer_token().is_some() && !bind_looks_loopback(bind) {
         eprintln!(
             "wisp http: warning: WISP_HTTP_TOKEN is set but bind address {bind} is not loopback; use TLS or terminate TLS in front"
         );
     }
-    let state = Arc::new(Mutex::new(HttpState {
-        root: root.to_path_buf(),
-        unlock: unlock.clone(),
-    }));
-    let server = tiny_http::Server::http(bind)
-        .map_err(|e| WispError::internal(format!("http bind {bind}: {e}")))?;
+    let server = HttpServer::bind(bind, root, unlock, options)?;
     eprintln!(
-        "wisp http: GET/PUT http://{bind}{PACK_PATH} (set WISP_HTTP_TOKEN for Bearer auth; packs omit keys unless WISP_PACK_INCLUDE_KEYS=1)"
+        "wisp http: serving http://{addr}/wisp/v2/{{info,pack.zst,push}} and {PACK_PATH} (set WISP_HTTP_TOKEN for Bearer auth)",
+        addr = server.addr()
     );
-    for request in server.incoming_requests() {
-        if let Err(e) = dispatch(&state, request) {
-            eprintln!("wisp http: {e}");
-        }
-    }
-    Ok(())
+    server.serve_forever()
 }
 
 struct HttpState {
     root: std::path::PathBuf,
     unlock: Unlock,
+    options: HttpOptions,
 }
 
-fn authorize(request: &tiny_http::Request) -> bool {
-    match http_bearer_token() {
+fn authorize(request: &tiny_http::Request, configured: Option<&str>) -> bool {
+    match configured.map(str::to_string).or_else(http_bearer_token) {
         None => true,
         Some(expected) => request
             .headers()
@@ -87,51 +209,175 @@ fn authorize(request: &tiny_http::Request) -> bool {
     }
 }
 
-fn dispatch(state: &Arc<Mutex<HttpState>>, mut request: tiny_http::Request) -> Result<()> {
-    if !authorize(&request) {
-        request
-            .respond(tiny_http::Response::from_string("unauthorized").with_status_code(401))
-            .map_err(|e| WispError::internal(e.to_string()))?;
-        return Ok(());
-    }
-    let url = request.url();
-    if url != PACK_PATH {
-        request
-            .respond(tiny_http::Response::from_string("not found").with_status_code(404))
-            .map_err(|e| WispError::internal(e.to_string()))?;
-        return Ok(());
-    }
-    let method = request.method();
-    let guard = state.lock().map_err(|_| WispError::internal("http lock"))?;
-    let mut repo = Repository::open(&guard.root, &guard.unlock)?;
-    if method == &tiny_http::Method::Get {
-        let body = pack_bytes(&mut repo)?;
-        request
-            .respond(tiny_http::Response::from_data(body).with_header(
-                tiny_http::Header::from_bytes(&b"Content-Type"[..], b"application/zstd").unwrap(),
-            ))
-            .map_err(|e| WispError::internal(e.to_string()))?;
-        return Ok(());
-    }
-    if method == &tiny_http::Method::Put {
-        let mut body = Vec::new();
-        request
-            .as_reader()
-            .read_to_end(&mut body)
-            .map_err(|e| WispError::internal(e.to_string()))?;
-        apply_pack_bytes(&mut repo, &body, &guard.unlock)?;
-        if Ledger::head(repo.ledger.conn(), wisp_engine::MAIN_REF)?.is_some() {
-            apply::rebuild_hot(&mut repo, wisp_engine::MAIN_REF)?;
-        }
-        request
-            .respond(tiny_http::Response::from_string("ok").with_status_code(200))
-            .map_err(|e| WispError::internal(e.to_string()))?;
-        return Ok(());
-    }
+fn respond_text(request: tiny_http::Request, status: u16, body: &str) -> Result<()> {
     request
-        .respond(tiny_http::Response::from_string("method not allowed").with_status_code(405))
+        .respond(tiny_http::Response::from_string(body).with_status_code(status))
+        .map_err(|e| WispError::internal(e.to_string()))
+}
+
+fn respond_json(request: tiny_http::Request, status: u16, body: &Value) -> Result<()> {
+    request
+        .respond(
+            tiny_http::Response::from_string(body.to_string())
+                .with_status_code(status)
+                .with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], b"application/json")
+                        .unwrap(),
+                ),
+        )
+        .map_err(|e| WispError::internal(e.to_string()))
+}
+
+/// HTTP status for a wisp error, keeping the exit-code meaning (`docs/HUB.md`).
+pub fn http_status_for(code: ExitCode) -> u16 {
+    match code {
+        ExitCode::Success => 200,
+        ExitCode::Usage => 400,
+        ExitCode::Conflict => 409,
+        ExitCode::Refused => 403,
+        ExitCode::Validation => 422,
+        ExitCode::NotFound => 404,
+        ExitCode::WriteTimeout => 503,
+        ExitCode::ErasePending => 423,
+        _ => 500,
+    }
+}
+
+fn respond_error(request: tiny_http::Request, command: &str, e: &WispError) -> Result<()> {
+    respond_json(
+        request,
+        http_status_for(e.code),
+        &json!({ "ok": false, "command": command, "error": e }),
+    )
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == key).then(|| v.to_string())
+    })
+}
+
+fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>> {
+    let max = PackLimits::default().max_bytes;
+    let mut body = Vec::new();
+    request
+        .as_reader()
+        .take(max + 1)
+        .read_to_end(&mut body)
         .map_err(|e| WispError::internal(e.to_string()))?;
-    Ok(())
+    if body.len() as u64 > max {
+        return Err(
+            WispError::new(ExitCode::Validation, "pack exceeds the size limit")
+                .with_details(json!({ "code": "pack_too_large", "max_bytes": max })),
+        );
+    }
+    Ok(body)
+}
+
+fn v2_info(state: &HttpState) -> Result<Value> {
+    let repo = Repository::open(&state.root, &state.unlock)?;
+    Ok(serde_json::to_value(remote_info(&repo)?)?)
+}
+
+fn v2_pack(state: &HttpState, query: &str) -> Result<Vec<u8>> {
+    let mut repo = Repository::open(&state.root, &state.unlock)?;
+    if let Some(r) = query_param(query, "ref") {
+        if Ledger::head(repo.ledger.conn(), &r)?.is_none() {
+            return Err(WispError::not_found(format!("ref {r} has no head")));
+        }
+    }
+    let have = query_param(query, "have")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.parse::<ChangesetId>().ok())
+        .collect();
+    build_pack(&mut repo, &PackOptions { have })
+}
+
+fn v2_push(state: &HttpState, query: &str, body: &[u8]) -> Result<Value> {
+    let ref_name =
+        query_param(query, "ref").ok_or_else(|| WispError::usage("push requires ?ref=<name>"))?;
+    let mut repo = Repository::open(&state.root, &state.unlock)?;
+    let mut hooks: Vec<Box<dyn PreReceive + Send + Sync>> = Vec::new();
+    if state.options.require_signatures {
+        hooks.push(Box::new(RequireSignatures));
+    }
+    apply_pack(
+        &mut repo,
+        body,
+        &ref_name,
+        &state.unlock,
+        &hooks,
+        &Direction::Receive,
+    )
+}
+
+fn dispatch(state: &Arc<Mutex<HttpState>>, mut request: tiny_http::Request) -> Result<()> {
+    let guard = state.lock().map_err(|_| WispError::internal("http lock"))?;
+    if !authorize(&request, guard.options.token.as_deref()) {
+        return respond_text(request, 401, "unauthorized");
+    }
+    let url = request.url().to_string();
+    let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+    let method = request.method().clone();
+    match (&method, path) {
+        (tiny_http::Method::Get, V2_INFO_PATH) => match v2_info(&guard) {
+            Ok(v) => respond_json(request, 200, &v),
+            Err(e) => respond_error(request, "info", &e),
+        },
+        (tiny_http::Method::Get, V2_PACK_PATH) => match v2_pack(&guard, query) {
+            Ok(body) => request
+                .respond(
+                    tiny_http::Response::from_data(body).with_header(
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], b"application/zstd")
+                            .unwrap(),
+                    ),
+                )
+                .map_err(|e| WispError::internal(e.to_string())),
+            Err(e) => respond_error(request, "pull", &e),
+        },
+        (tiny_http::Method::Post, V2_PUSH_PATH) => {
+            let result = read_body(&mut request).and_then(|body| v2_push(&guard, query, &body));
+            match result {
+                Ok(v) => respond_json(
+                    request,
+                    200,
+                    &json!({ "ok": true, "command": "push", "data": v }),
+                ),
+                Err(e) => respond_error(request, "push", &e),
+            }
+        }
+        (tiny_http::Method::Get, PACK_PATH) => {
+            let mut repo = Repository::open(&guard.root, &guard.unlock)?;
+            let body = pack_bytes(&mut repo)?;
+            request
+                .respond(
+                    tiny_http::Response::from_data(body).with_header(
+                        tiny_http::Header::from_bytes(&b"Content-Type"[..], b"application/zstd")
+                            .unwrap(),
+                    ),
+                )
+                .map_err(|e| WispError::internal(e.to_string()))
+        }
+        (tiny_http::Method::Put, PACK_PATH) => {
+            let mut repo = Repository::open(&guard.root, &guard.unlock)?;
+            let mut body = Vec::new();
+            request
+                .as_reader()
+                .read_to_end(&mut body)
+                .map_err(|e| WispError::internal(e.to_string()))?;
+            apply_pack_bytes(&mut repo, &body, &guard.unlock)?;
+            if Ledger::head(repo.ledger.conn(), wisp_engine::MAIN_REF)?.is_some() {
+                apply::rebuild_hot(&mut repo, wisp_engine::MAIN_REF)?;
+            }
+            respond_text(request, 200, "ok")
+        }
+        (_, PACK_PATH) | (_, V2_INFO_PATH) | (_, V2_PACK_PATH) | (_, V2_PUSH_PATH) => {
+            respond_text(request, 405, "method not allowed")
+        }
+        _ => respond_text(request, 404, "not found"),
+    }
 }
 
 #[cfg(test)]

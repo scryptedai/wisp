@@ -4368,9 +4368,12 @@ dependencies = [
  "tar",
  "tempfile",
  "tiny_http",
+ "toml",
  "ureq",
+ "wisp-crypto",
  "wisp-engine",
  "wisp-model",
+ "wisp-profile",
  "wisp-store",
  "zstd",
 ]

@@ -6,6 +6,12 @@ User-visible changes to the wisp Community Release. Spec deviations and their re
 
 ### Added
 
+- **Plain markdown.** `wisp init --markdown [--only <glob>]...` creates a bundle with the `markdown` profile: any `.md` files, tracked section by section, with no required frontmatter and nothing written into them (no `wisp_id`, no anchors, no generated `index.md` or `log.md`). Section identity is kept by aligning each file against its last recorded version; a file renamed on disk is recognised by its text or heading outline. `--only` (stored as `[track] only` in the manifest, adopted by clones) limits the bundle to matching files, so it can live inside a source tree. See [docs/MARKDOWN.md](docs/MARKDOWN.md).
+- `wisp watch [<path>[#<section>]]...` (alias `wisp subscribe`): changes to the bundle, to documents, or to single sections. `--since <cursor>` returns at once, `--wait <seconds>` blocks until the first matching change, `--follow` streams JSON lines. See [docs/WATCH.md](docs/WATCH.md).
+- A section target may name the section by heading (`DESIGN.md#Risks`) in `cat`, `update`, `remove-section`, `why`, `tokens`, `watch`, in `wisp apply` ops (`"path": "DESIGN.md#Risks"`), and in `add-section --after`. The heading must occur once in the document; a repeated heading is exit 2 with `details.code = "ambiguous_section"` and the candidate ids. `wisp erase` takes ids only.
+- `wisp feed` events carry `actor` and `at`.
+- Library: `wisp_profile::Markdown` and the `Profile` switches `requires_frontmatter`, `writes_identity`, `generates_views`; `wisp_match::match_sections_with`, `MatchOptions`, `Decision::Aligned`, `Alignment`, `DocShape`, `match_renamed`; `wisp_engine::watch`; `wisp_engine::headless::name_sections`.
+
 - `wisp clone <url> [dir] [--ref R] [--origin NAME] [--keys DIR]`: create a replica of a bundle from a path, `file://`, or an `http(s)://` remote, pull the ref, check it out, and record the source as a remote. See [docs/HUB.md](docs/HUB.md).
 - `wisp/v2` replay over HTTP: `GET /wisp/v2/info`, `GET /wisp/v2/pack.zst`, `POST /wisp/v2/push`. The receiver stages the pack and replays changesets; refs move by fast-forward only. A diverged push is refused with exit 3 (`non_fast_forward`); a diverged pull fetches, records the remote head in `<remote>/<ref>`, and exits 3 (`diverged`). Thin packs leave out payloads the receiver holds.
 - `wisp login <host>` (device sign-in or `--token-stdin`) and `wisp logout <host>`: host-scoped bearer tokens in `credentials.toml` under `WISP_CONFIG_DIR`. `WISP_CREDENTIAL_HELPER` names a helper command.
@@ -24,12 +30,19 @@ User-visible changes to the wisp Community Release. Spec deviations and their re
 
 ### Changed
 
+- Split and merge detection on `wisp record` ignores blank lines, so cutting a section in two with a heading that has a blank line above and below it is recorded as a split (and the reverse as a merge) in every profile.
+- A target with a section part that is not an id (`notes.md#Intro`) used to fail with exit 2 `bad section id`; it now resolves as a heading, and is exit 6 when no section has that heading. `wisp erase` keeps the exit 2.
+
 - `wisp push` and `wisp pull` to an `http(s)://` remote use `wisp/v2` when the remote answers `GET /wisp/v2/info`, and the v1 whole-pack route otherwise. A fast-forward over `wisp/v2` refreshes managed checkouts of the ref.
 - A stored or helper-supplied token is sent only to its own host, and not over cleartext `http://` to a non-loopback host unless `WISP_ALLOW_INSECURE_HTTP=1`.
 
 - **`wisp why` is scoped to the selected ref** (default: the ref checked out in the working tree; `--ref` to override). It used to list every change to the section in the ledger, including changes on unrelated branches. Its JSON now includes `ref`.
 - `--input` with a malformed section id is a usage error (exit 2) instead of silently recording a whole-concept input.
 - `at` in `wisp apply` inputs is validated: the changeset must exist and the section must exist at it.
+
+### Fixed
+
+- `wisp record` failed with exit 8 (`section payload: missing field level`) when the working tree was last written at a section version made by `append_section` or `prepend_section` and the ledger had moved on since. The base for the three-way comparison is rebuilt from the section's last whole-body version plus the fragments after it.
 
 ### Compatibility
 

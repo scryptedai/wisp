@@ -72,6 +72,8 @@ Unpinned `--input path#section` is stored **without** a version; wisp does not b
 
 **Headless writes** — `update`, `add-section`, `remove-section`, `set`, `unset`, `create`, and per-op batches are **not** tied to the working tree. Each is shorthand for a one-op batch; see [APPLY.md](./APPLY.md). Prefer `wisp apply` for multi-op agent commits.
 
+A section target is `<path>#<section id>` or `<path>#<heading>`. A heading names a section when it occurs once in the document (case and runs of spaces are ignored); a repeated heading is exit 2 with `error.details.code = "ambiguous_section"` and the candidate ids. `add-section --after` takes an id, a heading, or `^`. `erase` takes ids only.
+
 `--base` is the precondition version (`change` id, `absent`, or `any`). `--inputs-complete` declares the full dependency set (no inheritance); see [DECISIONS.md](./DECISIONS.md) for format marker interaction on 0.1.0.
 
 ## Commands vs topic docs
@@ -87,6 +89,8 @@ Unpinned `--input path#section` is stored **without** a version; wisp does not b
 | `export --html` | [EXPORT-HTML.md](./EXPORT-HTML.md) | Plaintext copy, publish semantics |
 | `serve`, `push`, `pull` | [EXTENSIONS.md](./EXTENSIONS.md) | ColdPack / `stdio://`, not MCP |
 | `clone`, `login`, `logout`, `serve --http` | [HUB.md](./HUB.md) | `wisp/v2` replay, fast-forward only, exit 3 on divergence, host-scoped tokens |
+| `init --markdown [--only <glob>]` | [MARKDOWN.md](./MARKDOWN.md) | Plain markdown outside the OKF layout: nothing written into files, section identity by alignment |
+| `watch`, `subscribe` | [WATCH.md](./WATCH.md) | Changes to a document or a section: `--since`, `--wait`, `--follow`, event fields |
 | Trust / exports | [TRUST-BOUNDARY.md](./TRUST-BOUNDARY.md) | What erasure does not recall |
 
 ## What a successful answer still does not mean

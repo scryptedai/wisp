@@ -70,6 +70,8 @@ A client asks for `info` first. A remote that answers 404 or 405 is treated as v
 }
 ```
 
+`profile` is `okf-0.2`, `okf-0.1`, or `markdown` (plain markdown outside the OKF layout, [MARKDOWN.md](./MARKDOWN.md)); a clone is created with the same profile. A bundle that tracks only some files of a directory also sends `"track_only": ["DESIGN.md", ...]` (the globs from `[track] only`), and the clone adopts them.
+
 ### Exit codes over HTTP
 
 | wisp exit | Meaning | HTTP status |

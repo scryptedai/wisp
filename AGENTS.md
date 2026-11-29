@@ -28,6 +28,7 @@ Do not confuse:
 | `docs/SEARCH.md`, `docs/EXTENSIONS.md`, `docs/MERGE.md`, `docs/ERASE.md`, `docs/WORKTREE.md` | Search, extensions, merge, erasure, async worktree materialize |
 | `docs/AGENT-WRITERS.md` | Headless fleets: exit 3, append/prepend, materialize, batteries |
 | `docs/FEDERATION.md` | Composite KB / vendor sketch (not fully productized) |
+| `docs/MARKDOWN.md`, `docs/WATCH.md` | Plain markdown outside the OKF layout (`markdown` profile; nothing written into files) and `wisp watch` / `subscribe` (`wisp-invariants/tests/markdown_profile.rs`, `wisp-cli/tests/markdown_watch.rs`) |
 | `docs/HUB.md` | Hosted remotes: `wisp/v2` replay, `clone`, `login`, pre-receive checks (`wisp-invariants/tests/sync_http_v2.rs`) |
 | `docs/CONCURRENCY.md`, `docs/TRUST-BOUNDARY.md`, `docs/INVARIANTS.md`, `docs/GIT-INTEROP.md` | Writers, erasure/sync limits, §17 test manifest, Git export/import |
 

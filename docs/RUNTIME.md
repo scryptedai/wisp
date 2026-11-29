@@ -46,6 +46,8 @@ Pack args include `since_seq`, `body` (default true). When `since_seq` equals th
 
 Apply runs on a writer thread with optional coalesce (`runtime.coalesce`, `runtime.coalesce_window_us`).
 
+`wisp watch` (alias `subscribe`) polls `feed` and `cat` over the socket; see [WATCH.md](./WATCH.md).
+
 `feed` over the socket returns ledger events via `query::feed`: `{since_seq, seq, runtime_seq, events}`. `seq` is the ledger head for the next `--since`; `runtime_seq` is the publish counter used by `pack`. Line streaming uses the CLI `wisp feed` when runtime is off.
 
 `runtime.allow_human_direct` (default true): `human:*` actors may open SQLite for admin commands (`record`, `status`, `merge`, …) while the runtime is up. Tool agents must use the socket.

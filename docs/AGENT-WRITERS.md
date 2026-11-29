@@ -12,6 +12,12 @@ Contract for **local or co-located agents** committing to one wisp bundle. Human
 
 Do not treat the working tree as authoritative immediately after `apply` unless you barrier (below).
 
+## Knowing when a section changed
+
+`wisp watch <path>#<section> --wait <seconds>` (alias `subscribe`) blocks until someone commits to that section and returns the new `version`, the `actor`, and a `cursor` for the next call. It reads the ledger feed; it takes no lease and blocks no writer. Use it in place of re-reading files on a timer. [WATCH.md](WATCH.md).
+
+Bundles of plain markdown (no OKF layout, nothing written into files) follow the same contract: [MARKDOWN.md](MARKDOWN.md).
+
 ## Runtime (fleets)
 
 When many agents share one bundle, set **`[runtime] enabled = true`** and run **`wisp runtime --serve`**. Agents use **`wisp cat`**, **`wisp pack`**, **`wisp apply`**, and related commands over **`.wisp/runtime.sock`** (no direct SQLite). **Exit 3** → refresh bases. **[RUNTIME.md](RUNTIME.md)**.

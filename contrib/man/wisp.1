@@ -185,6 +185,36 @@ refuse unsigned changesets.
 .Pp
 Details:
 .Cm wisp doc hub .
+.Ss Plain markdown and watching
+.Bl -tag -width 12n
+.It Cm init Fl -markdown Op Fl -only Ar glob
+Track plain markdown outside the OKF layout.
+Nothing is written into the files: no frontmatter, identifiers, anchors, or
+generated views.
+.Fl -only
+(repeatable) limits the bundle to matching files.
+.It Ar path Ns # Ns Ar heading
+In any profile, a section target may name the section by a heading that occurs
+once in the document.
+.Cm erase
+takes section ids only.
+.It Cm watch Oo Ar target ... Oc , Cm subscribe Oo Ar target ... Oc
+Report changes to the bundle, to documents, or to single sections
+.Pq Ar path Ns # Ns Ar section .
+.Fl -since Ar cursor
+returns the changes after a feed position,
+.Fl -wait Ar seconds
+blocks until the first matching change, and
+.Fl -follow
+streams one JSON object per line.
+Events carry the operation, section, new version, actor, and time, and never
+content.
+.El
+.Pp
+Details:
+.Cm wisp doc markdown
+and
+.Cm wisp doc watch .
 .Ss Environment
 .Bl -tag -width 16n
 .It Ev WISP_ACTOR
@@ -281,6 +311,8 @@ or
 .Sh SEE ALSO
 .Cm wisp doc cli ,
 .Cm wisp doc hub ,
+.Cm wisp doc markdown ,
+.Cm wisp doc watch ,
 .Cm wisp doc erase ,
 .Cm wisp doc merge ,
 .Cm wisp doc search ,

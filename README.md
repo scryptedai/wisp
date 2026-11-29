@@ -1,6 +1,6 @@
 # wisp 0.1.0 — Community Release
 
-A local-first, differential knowledge store for **Open Knowledge Format (OKF)** bundles.
+A local-first, differential knowledge store for **Open Knowledge Format (OKF)** bundles and for plain markdown documents.
 
 This repository is **Scrypted’s GPLv2 Community Release** of wisp: source is here for use, study, modification, and redistribution under [LICENSE](LICENSE). Scrypted may offer other editions or licenses separately; **this tree is the community edition**.
 
@@ -94,6 +94,18 @@ wisp erase notes/standup.md#01JEF4X… --reason policy --yes  # key gone; hot ti
 wisp erase notes/standup.md#01JEF4X… --reason policy -y --discard
 wisp fsck                                                   # digest chain unchanged, still passes
 ```
+
+Plain markdown, no OKF layout (see **[docs/MARKDOWN.md](docs/MARKDOWN.md)** and **[docs/WATCH.md](docs/WATCH.md)**):
+
+```sh
+wisp init --markdown --only DESIGN.md       # track one document; wisp writes nothing into it
+wisp record -m "first"
+wisp cat "DESIGN.md#Risks" --json           # a section by heading; data.version is the base
+wisp --actor agent-b/1 update "DESIGN.md#Risks" --base 01JAB7Q3M9… --content-file risks.md
+wisp subscribe "DESIGN.md#Risks" --wait 60  # block until someone changes that section
+```
+
+Several agents edit one long document at once: different sections never conflict, the same section is exit 3, and nobody checks anything out.
 
 Share a bundle (see **[docs/HUB.md](docs/HUB.md)**):
 

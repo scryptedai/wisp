@@ -524,3 +524,68 @@ fn stored_credentials_authenticate_and_stay_on_their_host() {
     assert!(!wisp_sync::credentials::remove(&server.url()).unwrap());
     std::env::remove_var("WISP_CONFIG_DIR");
 }
+
+#[test]
+fn a_plain_markdown_bundle_clones_and_syncs_over_http() {
+    let _g = env_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let a_root = dir.path().join("primary");
+    std::fs::create_dir_all(&a_root).unwrap();
+    let text = "# Design\n\nIntro.\n\n## Goals\n\nShip it.\n\n## Risks\n\nMany.\n";
+    std::fs::write(a_root.join("DESIGN.md"), text).unwrap();
+    std::fs::write(a_root.join("README.md"), "# Not part of the bundle\n").unwrap();
+    let mut a = Repository::init_with(
+        &a_root,
+        "markdown",
+        &Unlock::default(),
+        wisp_engine::InitOptions::default(),
+    )
+    .unwrap();
+    a.manifest.track.only = vec!["DESIGN.md".into()];
+    a.manifest.save(&a.wisp_dir.join("manifest.toml")).unwrap();
+    commit(&mut a, "init");
+    let conn = a.hot(MAIN_REF).unwrap().conn();
+    let concept = Hot::concept_by_path(conn, "DESIGN")
+        .unwrap()
+        .unwrap()
+        .concept;
+    let risks = Hot::sections_of(conn, concept)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.heading == "Risks")
+        .unwrap()
+        .section;
+    drop(a);
+    let server = serve(&a_root, HttpOptions::default());
+
+    // The clone is the same kind of bundle: same profile, same files, nothing added to them.
+    let b_root = dir.path().join("clone");
+    clone_remote(
+        &server.url(),
+        &b_root,
+        &Unlock::default(),
+        &CloneOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(b_root.join("DESIGN.md")).unwrap(),
+        text
+    );
+    assert!(!b_root.join("README.md").exists() && !b_root.join("index.md").exists());
+    let mut b = Repository::open(&b_root, &Unlock::default()).unwrap();
+    assert_eq!(b.profile.id(), "markdown");
+    assert_eq!(b.manifest.track.only, ["DESIGN.md"]);
+
+    // An edit in the clone travels back as a change to the same section.
+    std::fs::write(b_root.join("DESIGN.md"), text.replace("Many.", "Fewer.")).unwrap();
+    commit(&mut b, "edit in the clone");
+    let target = parse_remote_url(&server.url()).unwrap();
+    let pushed = push_remote(&mut b, &target, MAIN_REF, &Unlock::default()).unwrap();
+    assert_eq!(pushed["remote"]["status"], "fast_forward", "{pushed}");
+    drop(server);
+    let mut a = Repository::open(&a_root, &Unlock::default()).unwrap();
+    let now = Hot::section(a.hot(MAIN_REF).unwrap().conn(), risks)
+        .unwrap()
+        .unwrap();
+    assert!(now.body.contains("Fewer."), "{}", now.body);
+}

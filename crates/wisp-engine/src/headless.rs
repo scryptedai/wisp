@@ -207,7 +207,7 @@ fn plan_op(repo: &mut Repository, ref_name: &str, o: &ApplyOp, le: &str) -> Resu
         Op::CreateConcept => {
             let path = concept_path_of(&o.path);
             let checkout_file = format!("{path}.md");
-            if is_reserved_file(&checkout_file) {
+            if repo.is_reserved_path(&checkout_file) {
                 return Err(WispError::refused(format!(
                     "cannot create concept at {:?}: {checkout_file} is reserved (OKF §3.1: index.md and log.md are generated views, not concept documents)",
                     o.path
@@ -240,10 +240,14 @@ fn plan_op(repo: &mut Repository, ref_name: &str, o: &ApplyOp, le: &str) -> Resu
             let level = o.level.unwrap_or(2);
             let after = match o.after.as_deref() {
                 None | Some("^") | Some("") => None,
-                Some(k) => Some(
-                    k.parse::<SectionId>()
-                        .map_err(|_| WispError::usage(format!("bad --after {k:?}")))?,
-                ),
+                Some(k) => match k.parse::<SectionId>() {
+                    Ok(id) => Some(id),
+                    // Not an id: a heading of this document.
+                    Err(_) => {
+                        let spec = format!("{}#{}", o.path.split('#').next().unwrap_or(&o.path), k);
+                        resolve_target(repo, ref_name, &spec)?.1
+                    }
+                },
             };
             let body = ensure_trailing_newline(o.content.clone().unwrap_or_default(), le);
             let sid = SectionId::new();
@@ -596,9 +600,33 @@ pub fn apply_direct(
     crate::timing::phase("apply.total", || apply_inner(repo, batch, default_ref))
 }
 
+/// Rewrite section ops whose `path` is `<path>#<heading>` to carry the section id, so the
+/// rest of the write path (preconditions, conflict refresh) sees ids only. The heading must
+/// occur exactly once in the document ([`resolve_target`]).
+pub fn name_sections(repo: &mut Repository, ref_name: &str, batch: &mut ApplyBatch) -> Result<()> {
+    for o in batch.ops.iter_mut() {
+        if o.section.is_some()
+            || !matches!(
+                o.op.as_str(),
+                "update_section" | "append_section" | "prepend_section" | "remove_section"
+            )
+        {
+            continue;
+        }
+        let Some((path, _)) = o.path.split_once('#') else {
+            continue;
+        };
+        let path = path.to_string();
+        let (_, section) = resolve_target(repo, ref_name, &o.path)?;
+        o.path = path;
+        o.section = section;
+    }
+    Ok(())
+}
+
 fn apply_inner(
     repo: &mut Repository,
-    batch: ApplyBatch,
+    mut batch: ApplyBatch,
     default_ref: Option<&str>,
 ) -> Result<Value> {
     let ref_name = batch
@@ -606,6 +634,7 @@ fn apply_inner(
         .clone()
         .or_else(|| default_ref.map(|s| s.to_string()))
         .unwrap_or_else(|| MAIN_REF.to_string());
+    name_sections(repo, &ref_name, &mut batch)?;
     let actor = batch.actor.clone().unwrap_or_else(|| repo.default_actor());
     let le = "\n";
     let mut ops = Vec::with_capacity(batch.ops.len());

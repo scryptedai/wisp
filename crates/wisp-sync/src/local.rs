@@ -41,6 +41,7 @@ pub fn init_trusted_replica(
     let repo_id = template.manifest.repo.id;
     let repo_scope = template.manifest.repo.scope;
     let storage = template.payload_storage();
+    let track = template.manifest.track.clone();
     let keys_src = template.wisp_dir.join("keys");
     drop(template);
 
@@ -54,6 +55,7 @@ pub fn init_trusted_replica(
     )?;
     dst.manifest.repo.id = repo_id;
     dst.manifest.repo.scope = repo_scope;
+    dst.manifest.track = track;
     dst.manifest.save(&dst.wisp_dir.join("manifest.toml"))?;
     let dst_keys = dst.wisp_dir.join("keys");
     drop(dst);

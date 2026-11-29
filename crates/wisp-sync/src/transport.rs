@@ -537,6 +537,7 @@ pub fn clone_remote(
             let mut manifest = wisp_engine::manifest::Manifest::load(&manifest_path)?;
             manifest.repo.id = repo_id;
             manifest.repo.scope = Some(repo_scope);
+            manifest.track.only = info.track_only.clone();
             manifest.repo.storage = Some(if encrypt {
                 wisp_engine::PayloadStorage::Encrypted
             } else {

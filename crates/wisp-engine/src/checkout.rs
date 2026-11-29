@@ -436,6 +436,8 @@ pub fn render_concept(
     export_profile: Option<&dyn wisp_profile::Profile>,
 ) -> Result<String> {
     let prof = profile_for_render(repo, export_profile);
+    // A profile that keeps identity out of files never writes anchors.
+    let strip_anchors = strip_anchors || !prof.writes_identity();
     let view = concept_view(repo, hot, c, retracted, export_profile)?;
     let le = view.line_ending.clone();
     let mut out = prof.render_frontmatter(&view, repo.identity_key());
@@ -545,6 +547,9 @@ pub fn render_views(
     export_profile: Option<&dyn wisp_profile::Profile>,
 ) -> Result<RenderedViews> {
     let prof = profile_for_render(repo, export_profile);
+    if !prof.generates_views() {
+        return Ok(RenderedViews { files: Vec::new() });
+    }
     let concepts = Hot::concepts(hot)?;
     let dirs = view_dirs(&concepts);
     let mut files = Vec::new();

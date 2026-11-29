@@ -24,6 +24,7 @@ pub mod signing;
 pub mod snapshot;
 pub mod timing;
 pub mod vector;
+pub mod watch;
 pub mod worktree;
 
 pub use manifest::{InitOptions, PayloadStorage};

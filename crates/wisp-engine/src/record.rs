@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use wisp_match::{
-    match_concepts, match_sections, ConceptDecision, Context, Decision, PriorSection,
+    match_concepts, match_sections_with, ConceptDecision, Context, Decision, MatchOptions,
+    PriorSection,
 };
 use wisp_model::*;
 use wisp_parse::{Anchor, ParsedFile};
@@ -105,6 +106,19 @@ fn load_ignore(root: &Path) -> GlobSet {
     b.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
+/// `[track] only` as a glob set; `None` when the list is empty (track everything).
+fn load_only(patterns: &[String]) -> Option<GlobSet> {
+    if patterns.is_empty() {
+        return None;
+    }
+    let mut b = GlobSetBuilder::new();
+    for p in patterns {
+        let p = p.trim().trim_start_matches("./").trim_start_matches('/');
+        let _ = Glob::new(p).map(|g| b.add(g));
+    }
+    b.build().ok()
+}
+
 /// Walk the tree and classify files against `checkout.idx` (§9 step 2).
 fn scan(
     repo: &Repository,
@@ -113,6 +127,7 @@ fn scan(
     full: bool,
 ) -> Result<(Vec<Scanned>, Vec<String>, Vec<String>)> {
     let ignore = load_ignore(&repo.root);
+    let only = load_only(&repo.manifest.track.only);
     let mut out = Vec::new();
     let mut generated_modified = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -139,7 +154,10 @@ fn scan(
         if rel.is_empty() || ignore.is_match(&rel) {
             continue;
         }
-        if is_reserved_file(&rel) {
+        if only.as_ref().map(|o| !o.is_match(&rel)).unwrap_or(false) {
+            continue;
+        }
+        if repo.is_reserved_path(&rel) {
             if let Some(rec) = idx.files.get(&rel) {
                 if checkout::file_changed(entry.path(), rec) {
                     generated_modified.push(rel.clone());
@@ -221,6 +239,10 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
     let idx = CheckoutIndex::load(&idx_path)?.unwrap_or_default();
     let (scanned, generated_modified, missing) = scan(repo, &repo.root, &idx, opts.full)?;
     let managed: Vec<&str> = repo.profile.managed_keys().to_vec();
+    let requires_frontmatter = repo.profile.requires_frontmatter();
+    let match_options = MatchOptions {
+        align_unanchored: !repo.profile.writes_identity(),
+    };
     let identity_key = repo.identity_key().to_string();
     let head = repo.head(&ref_name)?;
 
@@ -252,8 +274,9 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
                 )
             })?;
             let file = wisp_parse::parse_file(&text);
-            if file.frontmatter.is_none()
-                || file.frontmatter.as_ref().map(|f| f.opaque).unwrap_or(false)
+            if requires_frontmatter
+                && (file.frontmatter.is_none()
+                    || file.frontmatter.as_ref().map(|f| f.opaque).unwrap_or(false))
             {
                 status.nonconformant.push(s.rel.clone());
                 if !opts.allow_nonconformant {
@@ -286,7 +309,7 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
             known.iter().map(|(k, v)| (v.clone(), *k)).collect();
 
         // Concept identity (§7.4), with the pragmatic repair of a stripped wisp_id (DECISIONS.md).
-        let files: Vec<(String, Option<ConceptId>)> = concepts_in
+        let mut files: Vec<(String, Option<ConceptId>)> = concepts_in
             .iter()
             .map(|p| {
                 let id = p
@@ -296,6 +319,65 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
                 (p.concept_path.clone(), id)
             })
             .collect();
+        // Rule 7.4.4: a profile that writes no identity into files recognises a file renamed
+        // on disk by what it says.
+        let mut renamed_on_disk: HashSet<ConceptId> = HashSet::new();
+        if !repo.profile.writes_identity() {
+            let fresh: Vec<usize> = (0..files.len()).filter(|i| files[*i].1.is_none()).collect();
+            let mut gone: Vec<(ConceptId, wisp_match::DocShape)> = Vec::new();
+            for rel in &missing {
+                let Some(rec) = idx.files.get(rel) else {
+                    continue;
+                };
+                if rec.kind != "concept" {
+                    continue;
+                }
+                let Some(cid) = rec.id.as_deref().and_then(|s| s.parse::<ConceptId>().ok()) else {
+                    continue;
+                };
+                if !known.contains_key(&cid) {
+                    continue;
+                }
+                let sections = Hot::sections_of(conn, cid)?;
+                gone.push((
+                    cid,
+                    wisp_match::DocShape::of(sections.iter().map(|s| {
+                        (
+                            s.level,
+                            s.heading.as_str(),
+                            s.heading_line.as_str(),
+                            s.body.as_str(),
+                        )
+                    })),
+                ));
+            }
+            if !fresh.is_empty() && !gone.is_empty() {
+                let fresh_shapes: Vec<wisp_match::DocShape> = fresh
+                    .iter()
+                    .map(|i| {
+                        wisp_match::DocShape::of(concepts_in[*i].file.sections().iter().map(|s| {
+                            (
+                                s.level,
+                                s.heading.as_str(),
+                                s.heading_line.as_str(),
+                                s.body.as_str(),
+                            )
+                        }))
+                    })
+                    .collect();
+                let gone_shapes: Vec<wisp_match::DocShape> =
+                    gone.iter().map(|(_, s)| s.clone()).collect();
+                for (i, hit) in fresh
+                    .iter()
+                    .zip(wisp_match::match_renamed(&fresh_shapes, &gone_shapes))
+                {
+                    if let Some(j) = hit {
+                        files[*i].1 = Some(gone[j].0);
+                        renamed_on_disk.insert(gone[j].0);
+                    }
+                }
+            }
+        }
         let decisions = match_concepts(&files, &known);
 
         // Anchors present in the recorded files, per concept (for rule 7.5.2).
@@ -483,7 +565,12 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
                         ..Default::default()
                     };
                     ops.push(op);
-                    explanations.push(json!({ "path": p.rel, "rule": "7.4.1 known wisp_id at a new path: move", "from": from }));
+                    let rule = if renamed_on_disk.contains(&cid) {
+                        "7.4.4 same text or outline as a missing file: move"
+                    } else {
+                        "7.4.1 known wisp_id at a new path: move"
+                    };
+                    explanations.push(json!({ "path": p.rel, "rule": rule, "from": from }));
                 }
                 // Frontmatter entries, compared against the base the author read (§9 step 1).
                 let hot_entries = base_entries(repo, conn, cid, base)?;
@@ -639,9 +726,21 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
                         body: s.body.clone(),
                     })
                     .collect();
-                let m = match_sections(sections, &prior, &ctx);
+                let m = match_sections_with(sections, &prior, &ctx, match_options);
                 for r in &m.reports {
                     status.warnings.push(format!("{}: {}", p.rel, r));
+                }
+                // Rule 7.5.8 pairings that were inferred: the author sees what was decided.
+                for a in &m.aligned {
+                    explanations.push(json!({
+                        "path": p.rel,
+                        "section": a.index,
+                        "heading": sections[a.index].heading,
+                        "was": a.was,
+                        "rule": "7.5.8 unanchored section aligned",
+                        "how": a.how,
+                        "id": a.id.to_string(),
+                    }));
                 }
                 let base_section_v = |sid: SectionId| -> Option<ChangeId> {
                     base.and_then(|b| b.sections.iter().find(|(s, _)| *s == sid).map(|(_, v)| *v))
@@ -674,7 +773,9 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
                         ..Default::default()
                     };
                     match d {
-                        Decision::Same { id } | Decision::Repaired { id } => {
+                        Decision::Same { id }
+                        | Decision::Repaired { id }
+                        | Decision::Aligned { id } => {
                             let ps = prior_states
                                 .iter()
                                 .find(|x| x.section == *id)
@@ -1051,14 +1152,20 @@ fn base_sections(
                     .map(|s| s.id)
             });
         let Some(scope) = scope else { continue };
-        let Some(ch) = Ledger::get_change(repo.ledger.conn(), *version)? else {
+        // The checkout usually sits at the hot version; the hot row is that content.
+        if let Some(now) = hot_now
+            .iter()
+            .find(|s| s.section == *sid && s.version == *version)
+        {
+            out.push(wisp_store::SectionState {
+                idx: i as i64,
+                ..now.clone()
+            });
+            continue;
+        }
+        let Some(sb) = section_at_version(repo, cid, *sid, *version)? else {
             continue;
         };
-        let Some(pr) = &ch.payload else { continue };
-        let Some(pt) = repo.read_payload(ch.scope, pr)? else {
-            continue;
-        };
-        let sb = SectionBody::decode(&pt)?;
         out.push(wisp_store::SectionState {
             concept: cid,
             section: *sid,
@@ -1072,6 +1179,48 @@ fn base_sections(
         });
     }
     Ok(out)
+}
+
+/// A section's content as of `version`: the last whole-section payload at or before it, with
+/// every `append_section` / `prepend_section` fragment up to `version` stitched on. `None`
+/// when the version is not in the section's history or its content is erased.
+fn section_at_version(
+    repo: &Repository,
+    concept: ConceptId,
+    section: SectionId,
+    version: ChangeId,
+) -> Result<Option<SectionBody>> {
+    let hist = Ledger::changes_for_concept(repo.ledger.conn(), concept, Some(section))?;
+    let Some(end) = hist.iter().position(|(_, c)| c.id == version) else {
+        return Ok(None);
+    };
+    let mut body: Option<SectionBody> = None;
+    for (_, c) in &hist[..=end] {
+        let Some(pr) = &c.payload else { continue };
+        match c.op {
+            Op::AddSection | Op::UpdateSection | Op::Split | Op::MoveSection => {
+                let Some(pt) = repo.read_payload(c.scope, pr)? else {
+                    return Ok(None);
+                };
+                body = Some(SectionBody::decode(&pt)?);
+            }
+            Op::AppendSection | Op::PrependSection => {
+                let Some(pt) = repo.read_payload(c.scope, pr)? else {
+                    return Ok(None);
+                };
+                let frag = crate::payloads::SectionFragment::decode(&pt)?;
+                if let Some(sb) = body.as_mut() {
+                    sb.body = crate::payloads::stitch_section_body(
+                        &sb.body,
+                        &frag.content,
+                        c.op == Op::PrependSection,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(body)
 }
 
 fn base_entries(

@@ -81,12 +81,27 @@ pub trait Profile: Send + Sync {
     fn render_frontmatter(&self, c: &ConceptView, identity_key: &str) -> String;
     fn render_index(&self, dir: &DirView) -> String;
     fn render_log(&self, dir: &DirView, log: &[LogEntry]) -> String;
+    /// Whether a concept file must open with a frontmatter block to be conformant.
+    fn requires_frontmatter(&self) -> bool {
+        true
+    }
+    /// Whether wisp writes identity into files: the identity key in frontmatter and an anchor
+    /// on every heading. When false, files are left as their authors wrote them and section
+    /// identity is kept in the store and re-established by alignment on record.
+    fn writes_identity(&self) -> bool {
+        true
+    }
+    /// Whether `index.md` and `log.md` are generated in every directory.
+    fn generates_views(&self) -> bool {
+        true
+    }
 }
 
 pub fn by_id(id: &str) -> Option<Box<dyn Profile>> {
     match id {
         "okf-0.2" => Some(Box::new(Okf02)),
         "okf-0.1" => Some(Box::new(Okf01)),
+        "markdown" => Some(Box::new(Markdown)),
         _ => None,
     }
 }
@@ -95,6 +110,7 @@ pub fn by_version(v: &str) -> Option<Box<dyn Profile>> {
     match v {
         "0.2" => Some(Box::new(Okf02)),
         "0.1" => Some(Box::new(Okf01)),
+        "markdown" | "md" => Some(Box::new(Markdown)),
         _ => None,
     }
 }
@@ -103,6 +119,64 @@ pub fn by_version(v: &str) -> Option<Box<dyn Profile>> {
 
 pub struct Okf02;
 pub struct Okf01;
+
+/// Plain markdown outside the OKF layout: no required frontmatter, nothing written into the
+/// files, no generated `index.md` or `log.md`. Sections are still tracked one by one.
+pub struct Markdown;
+
+impl Profile for Markdown {
+    fn id(&self) -> &'static str {
+        "markdown"
+    }
+    fn okf_version(&self) -> &'static str {
+        "markdown"
+    }
+    fn is_reserved(&self, _file_name: &str) -> bool {
+        false
+    }
+    fn managed_keys(&self) -> &[&'static str] {
+        &[]
+    }
+    fn validate(&self, _c: &ConceptView) -> Vec<Finding> {
+        Vec::new()
+    }
+    /// The author's own frontmatter entries, byte for byte, or nothing when the file has none.
+    fn render_frontmatter(&self, c: &ConceptView, _identity_key: &str) -> String {
+        if c.entries.is_empty() {
+            return String::new();
+        }
+        let le = if c.line_ending.is_empty() {
+            "\n"
+        } else {
+            c.line_ending.as_str()
+        };
+        let mut out = format!("---{le}");
+        for (_, raw) in &c.entries {
+            out.push_str(raw);
+            if !raw.ends_with('\n') {
+                out.push_str(le);
+            }
+        }
+        out.push_str("---");
+        out.push_str(le);
+        out
+    }
+    fn render_index(&self, _dir: &DirView) -> String {
+        String::new()
+    }
+    fn render_log(&self, _dir: &DirView, _log: &[LogEntry]) -> String {
+        String::new()
+    }
+    fn requires_frontmatter(&self) -> bool {
+        false
+    }
+    fn writes_identity(&self) -> bool {
+        false
+    }
+    fn generates_views(&self) -> bool {
+        false
+    }
+}
 
 const MANAGED_02: &[&str] = &["wisp_id", "generated", "verified", "status", "sources"];
 const MANAGED_01: &[&str] = &["wisp_id", "timestamp", "status"];

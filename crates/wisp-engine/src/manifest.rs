@@ -37,6 +37,24 @@ pub struct Manifest {
     pub policies: Vec<Policy>,
     #[serde(default)]
     pub vector_index: VectorIndexSection,
+    #[serde(default, skip_serializing_if = "TrackSection::is_empty")]
+    pub track: TrackSection,
+}
+
+/// `[track]`: which working-tree files `wisp record` looks at.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TrackSection {
+    /// Globs relative to the bundle root. When non-empty, only matching files are recorded
+    /// (for example one document inside a source tree). `.wispignore` still applies.
+    #[serde(default)]
+    pub only: Vec<String>,
+}
+
+impl TrackSection {
+    /// True when no include list is set (every non-ignored file is tracked).
+    pub fn is_empty(&self) -> bool {
+        self.only.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -415,6 +433,7 @@ impl Manifest {
             remotes: vec![],
             policies: default_policies(),
             vector_index: VectorIndexSection::default(),
+            track: TrackSection::default(),
         }
     }
 

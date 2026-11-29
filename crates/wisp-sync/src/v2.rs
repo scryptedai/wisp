@@ -52,6 +52,11 @@ pub struct RemoteInfo {
     /// Feature names a client may rely on (`thin-pack`, `replay`, `fast-forward-only`).
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// The sender's `[track] only` globs: the files the bundle is made of when it lives
+    /// inside a larger directory. A clone adopts them. Empty when every markdown file
+    /// under the root belongs to the bundle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_only: Vec<String>,
 }
 
 /// `pack.json`: the header of a v2 pack.
@@ -225,6 +230,7 @@ pub fn remote_info(repo: &Repository) -> Result<RemoteInfo> {
             "thin-pack".to_string(),
             "fast-forward-only".to_string(),
         ],
+        track_only: repo.manifest.track.only.clone(),
     })
 }
 

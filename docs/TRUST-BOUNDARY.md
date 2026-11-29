@@ -27,6 +27,21 @@ Erasure is **scoped** (section, concept, asset, actor, group). It does not revok
 
 **Production:** terminate **TLS** in front (reverse proxy); do not expose dumb HTTP pack endpoints on untrusted networks. See [README.md](../README.md) M8 row.
 
+## `wisp/v2` replay (`wisp clone`, HTTP `push` / `pull`, `wisp serve --http`)
+
+Full contract: [HUB.md](HUB.md).
+
+| Property | Implication |
+|----------|-------------|
+| Receiver replays, fast-forward only | A push cannot overwrite or drop records the receiver holds; divergence is exit 3 |
+| Plain packs carry scope keys | Anyone who can pull a plain bundle can read all of it; that is what plain storage means. Use `init --encrypt` when the host must not read content |
+| Encrypted packs carry no keys | The host stores ciphertext; clones need `--keys` from a channel you trust |
+| Signing seeds and `master.key` are never packed | A clone signs with its own seed |
+| Pack checks (member names, size cap, `quick_check`, no foreign views or triggers) | Protect the receiver from malformed packs. They are not a sandbox: a public server should also run the receive step in an isolated process with CPU, memory, and disk limits |
+| `--require-signatures` | Verifies each new changeset against the key registered for its actor in the pack. It does not prove who owns that actor name; an account system must bind names to keys |
+| Tokens | Stored per host in `credentials.toml` (0600); sent only to that host, over https or loopback |
+| `serve --http` auth | One shared bearer token (`WISP_HTTP_TOKEN`); no per-user permissions. Terminate TLS in front |
+
 ## Stdio cold pack (`stdio://` remotes, `wisp push` / `wisp pull`)
 
 | Property | Implication |

@@ -86,6 +86,7 @@ Unpinned `--input path#section` is stored **without** a version; wisp does not b
 | `impact` | [IMPACT.md](./IMPACT.md) | Forward trace, historical-only `data.mode` |
 | `export --html` | [EXPORT-HTML.md](./EXPORT-HTML.md) | Plaintext copy, publish semantics |
 | `serve`, `push`, `pull` | [EXTENSIONS.md](./EXTENSIONS.md) | ColdPack / `stdio://`, not MCP |
+| `clone`, `login`, `logout`, `serve --http` | [HUB.md](./HUB.md) | `wisp/v2` replay, fast-forward only, exit 3 on divergence, host-scoped tokens |
 | Trust / exports | [TRUST-BOUNDARY.md](./TRUST-BOUNDARY.md) | What erasure does not recall |
 
 ## What a successful answer still does not mean

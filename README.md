@@ -95,6 +95,16 @@ wisp erase notes/standup.md#01JEF4X… --reason policy -y --discard
 wisp fsck                                                   # digest chain unchanged, still passes
 ```
 
+Share a bundle (see **[docs/HUB.md](docs/HUB.md)**):
+
+```sh
+wisp serve --http 127.0.0.1:8731            # on the machine that holds the bundle
+wisp clone http://127.0.0.1:8731 kb         # elsewhere: new replica, checked out, remote "origin"
+wisp push                                   # fast-forward only; a diverged push exits 3
+wisp pull && wisp merge origin/main         # after exit 3: merge the tracking ref, then push
+wisp login wisps.example                    # browser sign-in; token stored per host
+```
+
 Every command takes `--json` and returns exactly one object: `{ok, command, data}` or `{ok:false, error:{code, message, details}}`. Exit codes are stable (§16): 3 conflict, 4 refused by policy, 5 validation, 7 retryable write timeout, 8 integrity, 9 key unavailable, 10 erase pending.
 
 ## Layout
@@ -129,7 +139,7 @@ Encrypted repositories (`wisp init --encrypt`) unlock the keystore from, in orde
 | M5 Feed and search | feed, search (trigram/RI/semantic), pack, tokens (approx codec), external subscriber host done |
 | M6 Profiles and migration | okf-0.1 profile, 0.1→0.2 migration plan, down-export (`export --profile 0.1`) done |
 | M7 Concurrency and branches | headless writes, read assertions, branches, switch, worktrees, merge (fast-forward, disjoint replay, erase-wins, layered/nested replay, change-chain resolutions, `wisp mv` conflicts, `--resolutions`, `--abort`); merge replay skips durable in ledger — see `docs/MERGE.md`, `merge_playbook` + `merge_rules` |
-| M8 Sync, git interop, release | `file://` + HTTP cold pack (`wisp serve --http <addr>`, Bearer `WISP_HTTP_TOKEN` — [docs/TRUST-BOUNDARY.md](docs/TRUST-BOUNDARY.md)) + SSH/rsync, `export --archive` tar.zst, `export --html` offline site ([docs/EXPORT-HTML.md](docs/EXPORT-HTML.md)), `import --git` / `export --git` ([docs/GIT-INTEROP.md](docs/GIT-INTEROP.md)), `serve --stdio` ColdPack or local path ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)) |
+| M8 Sync, git interop, release | `wisp clone`, `wisp login`, and `wisp/v2` replay over HTTP (fast-forward only, thin packs — [docs/HUB.md](docs/HUB.md)); `file://` + HTTP cold pack (`wisp serve --http <addr>`, Bearer `WISP_HTTP_TOKEN` — [docs/TRUST-BOUNDARY.md](docs/TRUST-BOUNDARY.md)) + SSH/rsync, `export --archive` tar.zst, `export --html` offline site ([docs/EXPORT-HTML.md](docs/EXPORT-HTML.md)), `import --git` / `export --git` ([docs/GIT-INTEROP.md](docs/GIT-INTEROP.md)), `serve --stdio` ColdPack or local path ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)) |
 
 Agent desk demo (merge, erase, provenance): [`demo/desk/README.md`](demo/desk/README.md) · [`demo/README.md`](demo/README.md).
 

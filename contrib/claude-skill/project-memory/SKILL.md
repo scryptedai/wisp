@@ -54,6 +54,10 @@ The result has `error.details.conflicts[]`. Each object carries `base.content` (
 Find the recorded work that depends on it before you change anything:
 `wisp impact <path>[#section] --json` → `data.results[]`, each with `path`, `section_id`, `version`, `actor`, `at`, and `via` (the evidence chain back to the source). Review each result; do not repair automatically. `data.truncated: true` means raise `--depth`. An empty result says "No recorded dependents found within the selected scope." — it is not proof that nothing was affected, because inputs are only what writers declared. A retracted or erased source works too (use its concept id once erased).
 
+## When the bundle has a remote
+
+`wisp pull` before a long task and `wisp push` after it. Both move the ref by fast-forward only. Exit 3 from either means the bundle changed on the other side: run `wisp pull`, then `wisp merge origin/main` (the hint is in `error.details.hint`), resolve as above if it reports conflicts, then `wisp push` again. Never work around exit 3 by re-cloning over your work.
+
 ## Identity
 
 Set `WISP_ACTOR` to `process:<your-name>` or `<tool>/<version>`. Never commit as `human:*`. Policies may refuse some operations to processes (exit 4, `error.details.rule`); report the refusal instead of working around it.

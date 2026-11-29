@@ -37,7 +37,7 @@ OKF store **§17** defines invariant IDs **I1–I25**. This repo does not ship t
 | Area | Tests |
 |------|--------|
 | §11.5 merge | `merge_playbook`, `merge_rules`, `contrib/merge-rules/cases.toml` |
-| §11.6 sync | `sync_deletions`, `sync_roundtrip` |
+| §11.6 sync | `sync_deletions`, `sync_roundtrip`, `sync_http_v2` (`wisp/v2` replay, clone, credentials) |
 | Search IR | `search_battery`, `search_local_only`; semantic smoke gated on `semantic` feature |
 | Headless writers (exit 3, patches) | `section_patch.rs`; `battery_error_three` + `contrib/battery-error-three/cases.toml` (manual refresh); `battery_exit3_adversarial` + `contrib/battery-exit3-adversarial/cases.toml` (`apply_with_resolve`); `battery_exit7_adversarial` + `contrib/battery-exit7-adversarial/cases.toml` (exit 7 queue); CI `stress` job (`battery_exit3_adversarial_heavy`, `stress_many_disjoint_writers`) |
 | `apply_with_resolve` | `wisp-engine` `i16_i17_concurrent_headless_writers_disjoint_sections` (resolve tail); adversarial battery phases |

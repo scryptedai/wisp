@@ -148,3 +148,7 @@ Both endpoints must be on the host itself. wisp prints the verification page and
 ## Tests
 
 `wisp-invariants/tests/sync_http_v2.rs` (clone, fast-forward, thin pull, divergence, pre-receive refusal, signatures, erase on pull, credentials) and unit tests in `wisp-sync` (`v2`, `credentials`).
+
+## Wisphub follow-ups
+
+Unimplemented specs sized for future wisp pull requests (upload sessions, actor binding, remote routing, and others) live in [`contrib/wisphub-specs/`](../contrib/wisphub-specs/README.md). The Wisphub application scaffold is a separate tree; this repository holds the engine and CLI contracts above.

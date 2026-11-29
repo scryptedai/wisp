@@ -205,6 +205,147 @@ fn run_login(host: &str, token_stdin: bool, user: Option<String>, scope: &str) -
     ))
 }
 
+/// `wisp watch`: a filter over the feed, by polling. Works with the runtime (socket) or
+/// directly on the ledger.
+fn run_watch(
+    cli: &Cli,
+    specs: &[String],
+    since: &str,
+    wait: Option<u64>,
+    follow: bool,
+    r#ref: &Option<String>,
+    interval_ms: u64,
+) -> CliResult {
+    use wisp_engine::watch;
+    let (root, manifest) = load_manifest(cli)?;
+    let wisp_dir = root.join(".wisp");
+    let via_runtime = manifest.runtime.enabled;
+    let actor = actor_from_cli(cli, &manifest);
+    let timeout_ms = manifest.runtime.timeout_ms;
+    if via_runtime {
+        wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
+    }
+    let mut repo = if via_runtime { None } else { Some(open(cli)?) };
+    let ref_name = match (r#ref, &repo) {
+        (Some(r), _) => r.clone(),
+        (None, Some(repo)) => query::current_ref(repo),
+        (None, None) => wisp_engine::query::current_ref_wisp_dir(&wisp_dir),
+    };
+
+    // A document's `cat` data, from the store this process may open.
+    let cat_doc = |repo: &mut Option<Repository>, path: &str| -> Result<Value> {
+        let cat = match repo.as_mut() {
+            Some(repo) => wisp_engine::headless::cat(repo, &ref_name, path, None)?,
+            None => {
+                wisp_engine::runtime::rpc_cat(&wisp_dir, &actor, &ref_name, path, None, timeout_ms)?
+            }
+        };
+        Ok(if cat.get("concept").is_some() {
+            cat
+        } else {
+            cat["data"].clone()
+        })
+    };
+
+    // Resolve targets once, from each document's sections.
+    let mut targets = Vec::new();
+    for spec in specs {
+        let cat = cat_doc(&mut repo, watch::split_spec(spec).0)?;
+        targets.push(watch::target_from_cat(spec, &cat)?);
+    }
+
+    // One poll: (events after `since`, feed head).
+    let poll = |repo: &Option<Repository>, since: i64| -> Result<(Vec<Value>, i64)> {
+        match repo.as_ref() {
+            Some(repo) => {
+                // Read the head first: a commit that lands after it is picked up by the next
+                // poll instead of being skipped.
+                let head = wisp_store::Ledger::max_seq(repo.ledger.conn())?;
+                let events = query::feed(repo, since)?;
+                Ok((events, head))
+            }
+            None => {
+                let v = wisp_engine::runtime::rpc_feed(&wisp_dir, &actor, since, timeout_ms)?;
+                let events = v["events"].as_array().cloned().unwrap_or_default();
+                let head = v["seq"].as_i64().unwrap_or(since);
+                Ok((events, head))
+            }
+        }
+    };
+
+    let mut cursor: i64 = if since == "now" {
+        poll(&repo, i64::MAX)?.1
+    } else {
+        since
+            .parse()
+            .map_err(|_| WispError::usage("--since takes a feed position or `now`"))?
+    };
+    let described: Vec<Value> = targets
+        .iter()
+        .map(|t| json!({ "watch": t.spec, "path": t.path, "concept": t.concept, "section": t.section }))
+        .collect();
+    let deadline = wait.map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s));
+    loop {
+        let (events, head) = poll(&repo, cursor)?;
+        let mut matched = watch::select(&events, &targets);
+        // Name each event's document and section as they read now. A document that is gone
+        // keeps the names its target resolved to.
+        let mut seen: Vec<String> = Vec::new();
+        for e in &matched {
+            if let Some(c) = e["concept"].as_str() {
+                if !seen.iter().any(|s| s == c) {
+                    seen.push(c.to_string());
+                }
+            }
+        }
+        for c in &seen {
+            if let Ok(cat) = cat_doc(&mut repo, c) {
+                watch::label(&mut matched, &cat);
+            }
+        }
+        cursor = watch::cursor_after(&events, cursor).max(head);
+        if follow {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            for e in &matched {
+                let _ = writeln!(out, "{}", serde_json::to_string(e).unwrap_or_default());
+            }
+            let _ = out.flush();
+        } else if !matched.is_empty() || deadline.is_none_or(|d| std::time::Instant::now() >= d) {
+            let timed_out = matched.is_empty() && wait.is_some();
+            let human = if matched.is_empty() {
+                format!("No changes (cursor {cursor})")
+            } else {
+                let mut lines: Vec<String> = matched
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{} {} {}{} by {}",
+                            e["seq"],
+                            e["op"].as_str().unwrap_or("?"),
+                            e["path"]
+                                .as_str()
+                                .unwrap_or(e["concept"].as_str().unwrap_or("")),
+                            e["heading"]
+                                .as_str()
+                                .map(|h| format!("#{h}"))
+                                .unwrap_or_default(),
+                            e["actor"].as_str().unwrap_or("?"),
+                        )
+                    })
+                    .collect();
+                lines.push(format!("cursor {cursor}"));
+                lines.join("\n")
+            };
+            return Ok(Output::text(
+                json!({ "cursor": cursor, "events": matched, "timed_out": timed_out, "targets": described }),
+                human,
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(interval_ms.max(20)));
+    }
+}
+
 fn parse_cs(s: &str) -> Result<ChangesetId> {
     s.parse()
         .map_err(|_| WispError::usage(format!("bad changeset id {s:?}")))
@@ -299,9 +440,14 @@ fn empty_op(op: &str, path: &str) -> ApplyOp {
     }
 }
 
+/// `<path>#<section id>` splits into its parts. `<path>#<heading>` stays whole: the engine
+/// resolves the heading against the document when it plans the write.
 fn split_target(target: &str) -> (String, Option<SectionId>) {
     match target.split_once('#') {
-        Some((p, s)) => (p.to_string(), s.parse().ok()),
+        Some((p, s)) => match s.parse() {
+            Ok(id) => (p.to_string(), Some(id)),
+            Err(_) => (target.to_string(), None),
+        },
         None => (target.to_string(), None),
     }
 }
@@ -571,16 +717,27 @@ pub fn run(cli: Cli) -> CliResult {
         Command::Init {
             dir,
             profile,
+            markdown,
+            only,
             encrypt,
         } => {
             let root = dir.clone().unwrap_or(std::env::current_dir()?);
             std::fs::create_dir_all(&root)?;
-            let repo = Repository::init_with(
+            let profile = if *markdown {
+                "markdown"
+            } else {
+                profile.as_str()
+            };
+            let mut repo = Repository::init_with(
                 &root,
                 profile,
                 &unlock(&cli),
                 wisp_engine::InitOptions { encrypt: *encrypt },
             )?;
+            if !only.is_empty() {
+                repo.manifest.track.only = only.clone();
+                repo.manifest.save(&repo.wisp_dir.join("manifest.toml"))?;
+            }
             Ok(Output::text(
                 json!({
                     "root": root.display().to_string(),
@@ -1500,6 +1657,14 @@ pub fn run(cli: Cli) -> CliResult {
                 exit: ExitCode::Success,
             })
         }
+        Command::Watch {
+            targets,
+            since,
+            wait,
+            follow,
+            r#ref,
+            interval_ms,
+        } => run_watch(&cli, targets, since, *wait, *follow, r#ref, *interval_ms),
         Command::Search {
             query: q,
             mode,

@@ -89,8 +89,15 @@ pub enum Command {
     /// Create .wisp/, the repo scope, default policies, and main
     Init {
         dir: Option<PathBuf>,
+        /// OKF version (0.2, 0.1) or `markdown` for plain markdown outside the OKF layout
         #[arg(long, default_value = "0.2")]
         profile: String,
+        /// Shorthand for --profile markdown: no frontmatter required, files left as written
+        #[arg(long, conflicts_with = "profile")]
+        markdown: bool,
+        /// Record only these files (globs relative to the bundle root; repeatable)
+        #[arg(long = "only", value_name = "GLOB")]
+        only: Vec<String>,
         /// Encrypt cold payloads and wrap scope keys with a master key (GDPR crypto-shred attestation)
         #[arg(long)]
         encrypt: bool,
@@ -468,6 +475,27 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
         #[arg(long, default_value_t = 0)]
         since: i64,
     },
+    /// Follow changes to the bundle, to documents, or to sections (alias: subscribe)
+    #[command(visible_alias = "subscribe", long_about = help_text::WATCH_LONG)]
+    Watch {
+        /// What to watch: <path> or <path>#<section id or heading>. None watches everything
+        targets: Vec<String>,
+        /// Feed position to start after: a number, or `now` (default)
+        #[arg(long, default_value = "now")]
+        since: String,
+        /// Block up to this many seconds for the first matching change, then return
+        #[arg(long, value_name = "SECONDS")]
+        wait: Option<u64>,
+        /// Stream matching changes as JSON lines until interrupted
+        #[arg(long, conflicts_with = "wait")]
+        follow: bool,
+        /// Ref whose documents the targets name
+        #[arg(long)]
+        r#ref: Option<String>,
+        /// Milliseconds between checks
+        #[arg(long, default_value_t = 250, hide = true)]
+        interval_ms: u64,
+    },
     /// Search sections (`auto` = BM25 + fuzzy → RI → semantic when built in)
     #[command(long_about = help_text::SEARCH_LONG)]
     Search {
@@ -786,6 +814,7 @@ impl Command {
             Command::Export { .. } => "export",
             Command::Index { .. } => "index",
             Command::Feed { .. } => "feed",
+            Command::Watch { .. } => "watch",
             Command::Search { .. } => "search",
             Command::Pack { .. } => "pack",
             Command::Tokens { .. } => "tokens",

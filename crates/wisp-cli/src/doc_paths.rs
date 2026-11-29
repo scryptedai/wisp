@@ -16,6 +16,8 @@ pub const TOPICS: &[(&str, &str)] = &[
     ("runtime", "RUNTIME.md"),
     ("extensions", "EXTENSIONS.md"),
     ("hub", "HUB.md"),
+    ("markdown", "MARKDOWN.md"),
+    ("watch", "WATCH.md"),
     ("export-html", "EXPORT-HTML.md"),
     ("git", "GIT-INTEROP.md"),
     ("invariants", "INVARIANTS.md"),

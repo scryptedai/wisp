@@ -25,6 +25,9 @@ serde.workspace = true
 walkdir.workspace = true
 wisp-store.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [features]
 default = ["semantic"]
 semantic = ["wisp-engine/semantic"]

@@ -1,7 +1,7 @@
 //! Long help and root `after_help` (contracts point to `wisp doc`).
 
 pub const ROOT_LONG_ABOUT: &str = "\
-Local-first differential OKF store: section-level changesets, plain cold payloads by default (`init --encrypt` for GDPR crypto-shred), agent-friendly JSON.
+Local-first differential store for OKF bundles and plain markdown (`init --markdown`): section-level changesets, plain cold payloads by default (`init --encrypt` for GDPR crypto-shred), agent-friendly JSON.
 
 Contracts (exit codes, targets, what success does not prove): run `wisp doc cli` or `wisp doc list`.\n\
 With --json, stdout is one envelope {ok, command, data|error}; see `wisp doc cli`.";
@@ -76,3 +76,12 @@ https. WISP_HTTP_TOKEN and WISP_CREDENTIAL_HELPER take precedence. `wisp doc hub
 pub const EXPORT_LONG: &str = "\
 Exactly one of: --git <dir>, --archive <file>, --html <dir>, or --verify <dir> on an existing export.\n\n\
 --html: static site; --no-content strips bodies; plaintext-copy warning on every page. `wisp doc export-html`.";
+
+pub const WATCH_LONG: &str = "\
+Follow changes without leasing or locking: the whole bundle, documents, or single sections.\n\n\
+Targets are <path> or <path>#<section id or heading>; they are resolved once to ids, so a watch \
+follows a renamed document and a retitled section. Default: return the changes after --since \
+(default `now`) and the new `cursor`. --wait N blocks up to N seconds for the first matching \
+change (long poll; pass the returned cursor as the next --since). --follow streams JSON lines \
+until interrupted. Each event carries seq, op, section, version (the next base_version), actor, \
+and at. `wisp doc watch`.";

@@ -43,6 +43,7 @@ User-visible changes to the wisp Community Release. Spec deviations and their re
 
 ### Fixed
 
+- With `[runtime] enabled = true`, the CLI refused every actor that was not `human:*` before it reached the socket (`runtime_direct_open_forbidden`), so agents could not run `cat`, `pack`, `search`, `why`, `impact`, `tokens`, `feed`, `apply`, or the write verbs through the runtime. Socket commands run for any actor. `source add` and `source rm` opened the store even under the runtime; they go over the socket too (`source add` then needs `--id`). Only commands that open the store in the calling process stay reserved for `human:*`, and their refusal message says so. See [docs/RUNTIME.md](docs/RUNTIME.md).
 - `wisp record` failed with exit 8 (`section payload: missing field level`) when the working tree was last written at a section version made by `append_section` or `prepend_section` and the ledger had moved on since. The base for the three-way comparison is rebuilt from the section's last whole-body version plus the fragments after it.
 
 ### Compatibility

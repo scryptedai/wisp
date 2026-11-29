@@ -91,5 +91,5 @@ A watcher sees its own writes too; compare `actor` to skip them.
 
 - `watch` reads the same feed as `wisp feed`, by polling the ledger a few times a second. Nothing is pushed and no process needs to be running for a watch to work.
 - Every committed change is delivered once per cursor, in commit order. A watcher that was not running misses nothing: start again from the last cursor.
-- With `[runtime] enabled = true` the command asks the runtime socket and never opens the ledger ([RUNTIME.md](./RUNTIME.md)).
+- With `[runtime] enabled = true` the command asks the runtime socket and never opens the ledger, for any actor ([RUNTIME.md](./RUNTIME.md)).
 - A watch is local to one replica. Changes made elsewhere appear after `wisp pull`.

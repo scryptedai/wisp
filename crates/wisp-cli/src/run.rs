@@ -53,7 +53,6 @@ fn apply_via_cli(cli: &Cli, mut batch: ApplyBatch, default_ref: Option<&str>) ->
     };
     let default_ref = resolved_default.as_deref();
     if manifest.runtime.enabled {
-        wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor_from_cli(cli, &manifest)))?;
         if batch.actor.is_none() {
             batch.actor = Some(actor_from_cli(cli, &manifest));
         }
@@ -75,7 +74,6 @@ fn apply_via_cli(cli: &Cli, mut batch: ApplyBatch, default_ref: Option<&str>) ->
 fn batch_for_flags(cli: &Cli, w: &WriteFlags, mut op: ApplyOp) -> Result<ApplyBatch> {
     let (_root, manifest) = load_manifest(cli)?;
     if manifest.runtime.enabled {
-        wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor_from_cli(cli, &manifest)))?;
         op.base_version = w.base.clone();
         op.note = w.note.clone();
         let mut asserts = Vec::new();
@@ -222,9 +220,6 @@ fn run_watch(
     let via_runtime = manifest.runtime.enabled;
     let actor = actor_from_cli(cli, &manifest);
     let timeout_ms = manifest.runtime.timeout_ms;
-    if via_runtime {
-        wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
-    }
     let mut repo = if via_runtime { None } else { Some(open(cli)?) };
     let ref_name = match (r#ref, &repo) {
         (Some(r), _) => r.clone(),
@@ -1093,7 +1088,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_why(
                     &root.join(".wisp"),
                     &actor,
@@ -1120,7 +1114,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_impact(
                     &root.join(".wisp"),
                     &actor,
@@ -1147,7 +1140,6 @@ pub fn run(cli: Cli) -> CliResult {
                 wisp_engine::manifest::Manifest::load(&root.join(".wisp/manifest.toml"))?;
             let out = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 let ref_name = r#ref
                     .clone()
                     .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
@@ -1328,7 +1320,6 @@ pub fn run(cli: Cli) -> CliResult {
             }
         }
         Command::Source { cmd } => {
-            let mut repo = open(&cli)?;
             match cmd {
                 SourceCmd::Add {
                     path,
@@ -1338,11 +1329,24 @@ pub fn run(cli: Cli) -> CliResult {
                     author,
                     r#ref,
                 } => {
-                    let ref_name = ref_of(&repo, r#ref);
-                    let (c, _) = wisp_engine::erase::resolve_target(&mut repo, &ref_name, path)?;
-                    let n = {
+                    // The default id counts the concept's sources, which needs the store. Under
+                    // the runtime the write goes over the socket, so the caller names the id.
+                    let (_root, manifest) = load_manifest(&cli)?;
+                    let (ref_name, n) = if manifest.runtime.enabled {
+                        if id.is_none() {
+                            return Err(WispError::usage(
+                                "source add needs --id when the runtime is enabled",
+                            ));
+                        }
+                        (r#ref.clone(), 0)
+                    } else {
+                        let mut repo = open(&cli)?;
+                        let ref_name = ref_of(&repo, r#ref);
+                        let (c, _) =
+                            wisp_engine::erase::resolve_target(&mut repo, &ref_name, path)?;
                         let hot = repo.hot(&ref_name)?;
-                        wisp_store::Hot::sources_of(hot.conn(), c.concept)?.len()
+                        let n = wisp_store::Hot::sources_of(hot.conn(), c.concept)?.len();
+                        (Some(ref_name), n)
                     };
                     let id = id.clone().unwrap_or_else(|| format!("src-{}", n + 1));
                     let mut rec = json!({ "id": id });
@@ -1359,7 +1363,7 @@ pub fn run(cli: Cli) -> CliResult {
                     op.key = Some(id);
                     op.value = Some(rec);
                     let w = WriteFlags {
-                        r#ref: Some(ref_name),
+                        r#ref: ref_name,
                         ..Default::default()
                     };
                     let b = batch_for_flags(&cli, &w, op)?;
@@ -1376,6 +1380,7 @@ pub fn run(cli: Cli) -> CliResult {
                     Ok(Output::json(apply_via_cli(&cli, b, None)?))
                 }
                 SourceCmd::Ls { path, r#ref } => {
+                    let mut repo = open(&cli)?;
                     let ref_name = ref_of(&repo, r#ref);
                     let (c, _) = wisp_engine::erase::resolve_target(&mut repo, &ref_name, path)?;
                     let hot = repo.hot(&ref_name)?;
@@ -1619,7 +1624,6 @@ pub fn run(cli: Cli) -> CliResult {
             let (root, manifest) = load_manifest(&cli)?;
             if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 let v = wisp_engine::runtime::rpc_feed(
                     &root.join(".wisp"),
                     &actor,
@@ -1681,7 +1685,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_search(
                     &root.join(".wisp"),
                     &actor,
@@ -1736,7 +1739,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_pack(
                     &root.join(".wisp"),
                     &actor,
@@ -1765,7 +1767,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_tokens(
                     &root.join(".wisp"),
                     &actor,

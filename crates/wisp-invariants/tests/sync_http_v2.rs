@@ -594,3 +594,47 @@ fn a_plain_markdown_bundle_clones_and_syncs_over_http() {
         .unwrap();
     assert!(now.body.contains("Fewer."), "{}", now.body);
 }
+
+#[test]
+fn stalled_pack_upload_times_out_and_keeps_serving() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let _g = env_guard();
+    std::env::set_var("WISP_HTTP_BODY_READ_SECS", "1");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("primary");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("note.md"), doc("alpha", "beta")).unwrap();
+    let _repo = Repository::init(&root, "0.2", &Unlock::default()).unwrap();
+    let server = serve(&root, HttpOptions::default());
+
+    let mut slow = TcpStream::connect(server.addr()).unwrap();
+    let host = server.addr();
+    slow.write_all(
+        format!(
+            "POST /wisp/v2/push?ref=main HTTP/1.1\r\nHost: {host}\r\nContent-Length: 65536\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut resp = Vec::new();
+    let _ = slow.read(&mut resp);
+
+    // A GET must still work while the stalled upload is being rejected.
+    let mut ok = TcpStream::connect(server.addr()).unwrap();
+    ok.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ok.write_all(
+        format!("GET /wisp/v2/info HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut body = String::new();
+    ok.read_to_string(&mut body).unwrap();
+    assert!(body.contains("200"), "{body}");
+    assert!(body.contains("protocol"), "{body}");
+
+    std::env::remove_var("WISP_HTTP_BODY_READ_SECS");
+}

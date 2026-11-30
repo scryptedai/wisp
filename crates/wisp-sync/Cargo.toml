@@ -22,7 +22,7 @@ ureq.workspace = true
 tempfile.workspace = true
 base64 = "0.22"
 
-tiny_http = "0.12"
+tiny_http = { path = "../../contrib/tiny_http" }
 
 [dev-dependencies]
 tempfile.workspace = true

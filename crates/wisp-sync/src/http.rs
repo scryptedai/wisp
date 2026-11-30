@@ -7,7 +7,7 @@ use crate::v2::{
     RequireSignatures,
 };
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -119,6 +119,7 @@ impl HttpServer {
     /// Bind `bind` (use port `0` for an ephemeral port) for the bundle at `root`.
     pub fn bind(bind: &str, root: &Path, unlock: &Unlock, options: HttpOptions) -> Result<Self> {
         validate_http_serve_bind(bind, root)?;
+        tiny_http::set_client_read_timeout(Duration::from_secs(body_read_limit_secs()));
         let server = tiny_http::Server::http(bind)
             .map_err(|e| WispError::internal(format!("http bind {bind}: {e}")))?;
         let addr = server
@@ -146,7 +147,16 @@ impl HttpServer {
     /// Serve until the process exits.
     pub fn serve_forever(self) -> Result<()> {
         for request in self.server.incoming_requests() {
-            if let Err(e) = dispatch(&self.state, request) {
+            let url = request.url().to_string();
+            let method = request.method().clone();
+            if request_uploads_body(&method, &url) {
+                let state = self.state.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = dispatch(&state, request) {
+                        eprintln!("wisp http: {e}");
+                    }
+                });
+            } else if let Err(e) = dispatch(&self.state, request) {
                 eprintln!("wisp http: {e}");
             }
         }
@@ -168,7 +178,16 @@ impl HttpServer {
                     .recv_timeout(std::time::Duration::from_millis(50))
                 {
                     Ok(Some(request)) => {
-                        if let Err(e) = dispatch(&self.state, request) {
+                        let url = request.url().to_string();
+                        let method = request.method().clone();
+                        if request_uploads_body(&method, &url) {
+                            let state = self.state.clone();
+                            std::thread::spawn(move || {
+                                if let Err(e) = dispatch(&state, request) {
+                                    eprintln!("wisp http: {e}");
+                                }
+                            });
+                        } else if let Err(e) = dispatch(&self.state, request) {
                             eprintln!("wisp http: {e}");
                         }
                     }
@@ -316,10 +335,21 @@ fn read_body(request: &mut tiny_http::Request, stop: Option<&AtomicBool>) -> Res
                     .with_details(json!({ "code": "pack_too_large", "max_bytes": max })));
                 }
             }
+            Err(e) if e.kind() == ErrorKind::TimedOut => {
+                return Err(WispError::timeout("http upload body read timed out"));
+            }
             Err(e) => return Err(WispError::internal(e.to_string())),
         }
     }
     Ok(body)
+}
+
+fn request_uploads_body(method: &tiny_http::Method, url: &str) -> bool {
+    let path = url.split_once('?').map(|(p, _)| p).unwrap_or(url);
+    matches!(
+        (method, path),
+        (tiny_http::Method::Post, V2_PUSH_PATH) | (tiny_http::Method::Put, PACK_PATH)
+    )
 }
 
 fn v2_info(state: &HttpState) -> Result<Value> {

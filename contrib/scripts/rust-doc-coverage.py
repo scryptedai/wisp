@@ -62,6 +62,8 @@ def has_doc_above(lines: list[str], idx: int) -> bool:
 def should_check_file(path: Path) -> bool:
     if path.name in EXEMPT_BASENAMES:
         return False
+    if "contrib/tiny_http" in path.as_posix():
+        return False
     parts = path.parts
     if "wisp-invariants" in parts:
         return False

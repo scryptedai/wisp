@@ -520,6 +520,11 @@ fn stored_credentials_authenticate_and_stay_on_their_host() {
     let err = wisp_sync::credentials::token_for_url("http://hub.example:8080/x").unwrap_err();
     assert_eq!(err.details["code"], "insecure_transport");
 
+    std::env::set_var("WISP_HTTP_TOKEN", "from-env");
+    let err = wisp_sync::credentials::token_for_url("http://hub.example:8080/x").unwrap_err();
+    assert_eq!(err.details["code"], "insecure_transport");
+    std::env::remove_var("WISP_HTTP_TOKEN");
+
     assert!(wisp_sync::credentials::remove(&server.url()).unwrap());
     assert!(!wisp_sync::credentials::remove(&server.url()).unwrap());
     std::env::remove_var("WISP_CONFIG_DIR");

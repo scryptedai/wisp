@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wisp_engine::apply;
 use wisp_engine::repo::{Repository, Unlock};
+use wisp_engine::PayloadStorage;
 use wisp_model::*;
 use wisp_store::Ledger;
 
@@ -36,12 +37,20 @@ pub fn bind_looks_loopback(bind: &str) -> bool {
 const PACK_KEYS_INSECURE_MSG: &str = "WISP_PACK_INCLUDE_KEYS=1 with a non-loopback bind would send keystore material over cleartext HTTP; use TLS in front, bind loopback, omit keys from packs, or set WISP_PACK_INCLUDE_KEYS_INSECURE=1 to override (unsafe)";
 
 /// Refuse cleartext HTTP pack export of keystore material on non-loopback binds.
-pub fn validate_http_serve_bind(bind: &str) -> Result<()> {
+pub fn validate_http_serve_bind(bind: &str, root: &Path) -> Result<()> {
     let insecure_override = std::env::var("WISP_PACK_INCLUDE_KEYS_INSECURE")
         .ok()
         .as_deref()
         == Some("1");
-    validate_http_serve_bind_policy(bind, pack_includes_keys(), insecure_override)
+    let mut keys_in_pack = pack_includes_keys();
+    if !keys_in_pack {
+        if let Ok(repo) = Repository::open(root, &Unlock::default()) {
+            if repo.payload_storage() == PayloadStorage::Plain {
+                keys_in_pack = true;
+            }
+        }
+    }
+    validate_http_serve_bind_policy(bind, keys_in_pack, insecure_override)
 }
 
 fn validate_http_serve_bind_policy(
@@ -102,7 +111,7 @@ impl Drop for HttpHandle {
 impl HttpServer {
     /// Bind `bind` (use port `0` for an ephemeral port) for the bundle at `root`.
     pub fn bind(bind: &str, root: &Path, unlock: &Unlock, options: HttpOptions) -> Result<Self> {
-        validate_http_serve_bind(bind)?;
+        validate_http_serve_bind(bind, root)?;
         let server = tiny_http::Server::http(bind)
             .map_err(|e| WispError::internal(format!("http bind {bind}: {e}")))?;
         let addr = server
@@ -361,12 +370,15 @@ fn dispatch(state: &Arc<Mutex<HttpState>>, mut request: tiny_http::Request) -> R
                 .map_err(|e| WispError::internal(e.to_string()))
         }
         (tiny_http::Method::Put, PACK_PATH) => {
+            if guard.options.require_signatures {
+                return respond_text(
+                    request,
+                    403,
+                    "v1 pack upload is disabled when signatures are required; use POST /wisp/v2/push",
+                );
+            }
+            let body = read_body(&mut request)?;
             let mut repo = Repository::open(&guard.root, &guard.unlock)?;
-            let mut body = Vec::new();
-            request
-                .as_reader()
-                .read_to_end(&mut body)
-                .map_err(|e| WispError::internal(e.to_string()))?;
             apply_pack_bytes(&mut repo, &body, &guard.unlock)?;
             if Ledger::head(repo.ledger.conn(), wisp_engine::MAIN_REF)?.is_some() {
                 apply::rebuild_hot(&mut repo, wisp_engine::MAIN_REF)?;

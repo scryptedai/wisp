@@ -111,6 +111,43 @@ fn load() -> Result<CredentialFile> {
     }
 }
 
+struct CredentialFileLock {
+    path: PathBuf,
+}
+
+impl CredentialFileLock {
+    fn acquire() -> Result<Self> {
+        let dir = config_dir().ok_or_else(|| {
+            WispError::usage("no configuration directory: set WISP_CONFIG_DIR or HOME")
+        })?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(".credentials.lock");
+        for _ in 0..600 {
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(WispError::timeout(
+            "could not acquire the credentials file lock",
+        ))
+    }
+}
+
+impl Drop for CredentialFileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.path);
+    }
+}
+
+fn with_credential_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
+    let _lock = CredentialFileLock::acquire()?;
+    f()
+}
+
 fn save(file: &CredentialFile) -> Result<PathBuf> {
     let path = credentials_path().ok_or_else(|| {
         WispError::usage("no configuration directory: set WISP_CONFIG_DIR or HOME")
@@ -119,7 +156,7 @@ fn save(file: &CredentialFile) -> Result<PathBuf> {
         std::fs::create_dir_all(parent)?;
     }
     let text = toml::to_string_pretty(file).map_err(|e| WispError::internal(e.to_string()))?;
-    let tmp = path.with_extension("toml.tmp");
+    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
     {
         use std::io::Write;
         let mut opts = std::fs::OpenOptions::new();
@@ -145,20 +182,24 @@ fn save(file: &CredentialFile) -> Result<PathBuf> {
 /// Store a credential for `host` (a host or any URL on it). Returns the file written.
 pub fn store(host: &str, credential: HostCredential) -> Result<PathBuf> {
     let (_, host) = origin_of(host)?;
-    let mut file = load()?;
-    file.hosts.insert(host, credential);
-    save(&file)
+    with_credential_lock(|| {
+        let mut file = load()?;
+        file.hosts.insert(host, credential);
+        save(&file)
+    })
 }
 
 /// Forget the credential for `host`. Returns whether one was stored.
 pub fn remove(host: &str) -> Result<bool> {
     let (_, host) = origin_of(host)?;
-    let mut file = load()?;
-    let had = file.hosts.remove(&host).is_some();
-    if had {
-        save(&file)?;
-    }
-    Ok(had)
+    with_credential_lock(|| {
+        let mut file = load()?;
+        let had = file.hosts.remove(&host).is_some();
+        if had {
+            save(&file)?;
+        }
+        Ok(had)
+    })
 }
 
 /// The stored credential for `host`, if any.
@@ -204,16 +245,17 @@ fn helper_token(host: &str) -> Option<String> {
 /// `WISP_HTTP_TOKEN` applies to every host. A helper or stored token applies only to its own
 /// host and is refused (exit 4) for cleartext `http://` to a non-loopback host.
 pub fn token_for_url(url: &str) -> Result<Option<String>> {
-    if let Some(t) = std::env::var("WISP_HTTP_TOKEN")
+    let (scheme, host) = origin_of(url)?;
+    let token = if let Some(t) = std::env::var("WISP_HTTP_TOKEN")
         .ok()
         .filter(|s| !s.is_empty())
     {
-        return Ok(Some(t));
-    }
-    let (scheme, host) = origin_of(url)?;
-    let token = match helper_token(&host) {
-        Some(t) => Some(t),
-        None => load()?.hosts.get(&host).map(|c| c.token.clone()),
+        Some(t)
+    } else {
+        match helper_token(&host) {
+            Some(t) => Some(t),
+            None => load()?.hosts.get(&host).map(|c| c.token.clone()),
+        }
     };
     let Some(token) = token else {
         return Ok(None);
@@ -221,7 +263,7 @@ pub fn token_for_url(url: &str) -> Result<Option<String>> {
     let insecure_ok = std::env::var("WISP_ALLOW_INSECURE_HTTP").ok().as_deref() == Some("1");
     if scheme == "http" && !is_loopback(&host) && !insecure_ok {
         return Err(WispError::refused(format!(
-            "refusing to send the stored credential for {host} over cleartext http; use https"
+            "refusing to send credentials for {host} over cleartext http; use https"
         ))
         .with_details(json!({ "code": "insecure_transport", "host": host })));
     }
@@ -337,8 +379,20 @@ pub fn device_poll(
     sleep: &dyn Fn(Duration),
 ) -> Result<HostCredential> {
     let mut interval = start.interval.max(1);
-    let mut waited: u64 = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(start.expires_in);
     loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(
+                WispError::refused("the sign-in code expired; run wisp login again")
+                    .with_details(json!({ "code": "expired_token" })),
+            );
+        }
+        if std::time::Instant::now() + Duration::from_secs(interval) > deadline {
+            return Err(
+                WispError::refused("the sign-in code expired; run wisp login again")
+                    .with_details(json!({ "code": "expired_token" })),
+            );
+        }
         let reply = ureq::post(&d.token_endpoint)
             .set("Accept", "application/json")
             .send_form(&[
@@ -377,14 +431,7 @@ pub fn device_poll(
                 )))
             }
         }
-        if waited >= start.expires_in {
-            return Err(
-                WispError::refused("the sign-in code expired; run wisp login again")
-                    .with_details(json!({ "code": "expired_token" })),
-            );
-        }
         sleep(Duration::from_secs(interval));
-        waited += interval;
     }
 }
 

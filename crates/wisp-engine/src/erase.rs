@@ -57,12 +57,27 @@ fn resolve_target_with(
         None => None,
         Some(s) => match s.parse::<SectionId>() {
             Ok(id) => {
-                let st = Hot::section(conn, id)?
-                    .ok_or_else(|| WispError::not_found(format!("no section {id} in {path}")))?;
-                if st.concept != concept.concept {
-                    return Err(WispError::not_found(format!(
-                        "section {id} belongs to another concept"
-                    )));
+                if let Some(st) = Hot::section(conn, id)? {
+                    if st.concept != concept.concept {
+                        return Err(WispError::not_found(format!(
+                            "section {id} belongs to another concept"
+                        )));
+                    }
+                } else {
+                    let Some(scope) = Ledger::scope_of_section(repo.ledger.conn(), id)? else {
+                        return Err(WispError::not_found(format!("no section {id} in {path}")));
+                    };
+                    let owner = match scope.kind {
+                        ScopeKind::Section { concept: c, .. } => c,
+                        _ => {
+                            return Err(WispError::not_found(format!("no section {id} in {path}")));
+                        }
+                    };
+                    if owner != concept.concept {
+                        return Err(WispError::not_found(format!(
+                            "section {id} belongs to another concept"
+                        )));
+                    }
                 }
                 Some(id)
             }

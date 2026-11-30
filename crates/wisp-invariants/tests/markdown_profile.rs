@@ -8,7 +8,7 @@ use wisp_engine::headless::{self, ApplyBatch};
 use wisp_engine::record::{record, RecordOptions};
 use wisp_engine::repo::{Repository, Unlock, MAIN_REF};
 use wisp_engine::{query, watch, InitOptions};
-use wisp_model::ExitCode;
+use wisp_model::{ExitCode, Reason};
 use wisp_store::Ledger;
 
 const DOC: &str = "# Design notes\n\nIntro paragraph.\n\n## Goals\n\nShip it.\n\n## Risks\n\nMany.\n\n## Timeline\n\nSoon.\n";
@@ -686,4 +686,68 @@ fn okf_bundles_still_require_frontmatter() {
     )
     .unwrap_err();
     assert_eq!(err.code, ExitCode::Validation);
+}
+
+#[test]
+fn comment_only_frontmatter_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("notes");
+    let mut repo = init(&root);
+    let body = "---\n# author note\n---\n\n# Title\n\nBody.\n";
+    std::fs::write(root.join("note.md"), body).unwrap();
+    commit(&mut repo, "first");
+    wisp_engine::checkout::checkout(&mut repo, MAIN_REF, None, false, false).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("note.md")).unwrap(), body);
+}
+
+#[test]
+fn erase_resolves_a_removed_section_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("doc");
+    let mut repo = init(&root);
+    std::fs::write(root.join("design.md"), DOC).unwrap();
+    commit(&mut repo, "first");
+    let risks = id_of(&sections(&mut repo, "design"), "Risks");
+    apply(
+        &mut repo,
+        json!({ "actor": "human:author", "message": "drop", "ops": [
+            { "op": "remove_section", "path": "design", "section": risks }
+        ]}),
+    )
+    .unwrap();
+    wisp_engine::erase::erase(
+        &mut repo,
+        MAIN_REF,
+        &wisp_engine::erase::EraseTarget::Path(format!("design#{risks}")),
+        Reason::Policy,
+        true,
+        true,
+        "human:author",
+    )
+    .unwrap();
+}
+
+#[test]
+fn track_only_excluded_indexed_files_are_not_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    let mut repo = init(&root);
+    std::fs::write(root.join("DESIGN.md"), DOC).unwrap();
+    std::fs::write(root.join("README.md"), "# Readme\n\nHello.\n").unwrap();
+    commit(&mut repo, "both");
+    repo.manifest.track.only = vec!["DESIGN.md".into()];
+    repo.manifest
+        .save(&repo.wisp_dir.join("manifest.toml"))
+        .unwrap();
+    let out = commit(&mut repo, "narrow track");
+    let conn = repo.hot(MAIN_REF).unwrap().conn();
+    let paths: Vec<String> = wisp_store::Hot::concepts(conn)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert!(
+        paths.contains(&"DESIGN".to_string()) && paths.contains(&"README".to_string()),
+        "track.only must not retract indexed files outside the glob: {paths:?} {out}"
+    );
 }

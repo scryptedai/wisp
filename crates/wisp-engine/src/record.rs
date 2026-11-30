@@ -179,7 +179,11 @@ fn scan(
     let missing: Vec<String> = idx
         .files
         .iter()
-        .filter(|(rel, rec)| rec.kind != "generated" && !seen.contains(*rel))
+        .filter(|(rel, rec)| {
+            rec.kind != "generated"
+                && !seen.contains(*rel)
+                && only.as_ref().map(|o| o.is_match(rel)).unwrap_or(true)
+        })
         .map(|(rel, _)| rel.clone())
         .collect();
     Ok((out, generated_modified, missing))
@@ -338,7 +342,8 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
                 if !known.contains_key(&cid) {
                     continue;
                 }
-                let sections = Hot::sections_of(conn, cid)?;
+                let base = idx.concepts.get(&cid.to_string());
+                let sections = base_sections(repo, conn, cid, base)?;
                 gone.push((
                     cid,
                     wisp_match::DocShape::of(sections.iter().map(|s| {
@@ -413,10 +418,12 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
             };
             let concept_type = p.file.type_value();
             let fm = p.file.frontmatter.clone().unwrap_or_default();
-            let user_entries: Vec<(String, String)> = fold_entries(&fm)
-                .into_iter()
-                .filter(|(k, _)| k != &identity_key && !managed.contains(&k.as_str()))
-                .collect();
+            let user_entries: Vec<(String, String)> = concept_frontmatter_entries(
+                &fm,
+                requires_frontmatter,
+                &identity_key,
+                managed.as_slice(),
+            );
             let sections = p.file.sections();
             let base = idx.concepts.get(&cid.to_string());
 
@@ -1109,6 +1116,36 @@ pub fn plan(repo: &mut Repository, opts: &RecordOptions) -> Result<Plan> {
     result
 }
 
+/// Frontmatter entries stored on a concept: structured keys for OKF profiles, lossless spans
+/// for markdown and other comment-only frontmatter.
+fn concept_frontmatter_entries(
+    fm: &wisp_parse::Frontmatter,
+    requires_frontmatter: bool,
+    identity_key: &str,
+    managed: &[&str],
+) -> Vec<(String, String)> {
+    if requires_frontmatter {
+        return fold_entries(fm)
+            .into_iter()
+            .filter(|(k, _)| k != identity_key && !managed.contains(&k.as_str()))
+            .collect();
+    }
+    if fm.items.is_empty() {
+        return Vec::new();
+    }
+    if fm.opaque {
+        return vec![(String::new(), fm.render_body())];
+    }
+    let folded = fold_entries(fm);
+    if !folded.is_empty() {
+        return folded
+            .into_iter()
+            .filter(|(k, _)| k != identity_key && !managed.contains(&k.as_str()))
+            .collect();
+    }
+    vec![(String::new(), fm.render_body())]
+}
+
 /// Fold separator spans (blank lines, free comments) into the preceding entry so round-trips are lossless.
 fn fold_entries(fm: &wisp_parse::Frontmatter) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -1194,8 +1231,17 @@ fn section_at_version(
     let Some(end) = hist.iter().position(|(_, c)| c.id == version) else {
         return Ok(None);
     };
+    let anchor_cs = hist[end].1.changeset;
+    let ancestry: std::collections::HashSet<ChangesetId> =
+        Ledger::changesets_closure(repo.ledger.conn(), anchor_cs)?
+            .into_iter()
+            .map(|r| r.changeset.id)
+            .collect();
     let mut body: Option<SectionBody> = None;
-    for (_, c) in &hist[..=end] {
+    for (_, c) in hist[..=end]
+        .iter()
+        .filter(|(_, c)| ancestry.contains(&c.changeset))
+    {
         let Some(pr) = &c.payload else { continue };
         match c.op {
             Op::AddSection | Op::UpdateSection | Op::Split | Op::MoveSection => {

@@ -461,13 +461,29 @@ fn extract_pack(bytes: &[u8], wisp_dir: &Path, limits: PackLimits) -> Result<Pac
         }
         let remaining = limits.max_bytes.saturating_sub(total);
         if rel == Path::new(META_NAME) {
+            if remaining < MAX_META_BYTES {
+                return Err(
+                    invalid_pack("pack exceeds the size limit").with_details(json!({
+                        "code": "pack_too_large",
+                        "max_bytes": limits.max_bytes,
+                    })),
+                );
+            }
             let mut buf = Vec::new();
             (&mut entry)
-                .take(MAX_META_BYTES + 1)
+                .take(remaining.min(MAX_META_BYTES) + 1)
                 .read_to_end(&mut buf)
                 .map_err(internal)?;
             if buf.len() as u64 > MAX_META_BYTES {
                 return Err(invalid_pack("pack.json is too large"));
+            }
+            if buf.len() as u64 > remaining {
+                return Err(
+                    invalid_pack("pack exceeds the size limit").with_details(json!({
+                        "code": "pack_too_large",
+                        "max_bytes": limits.max_bytes,
+                    })),
+                );
             }
             total += buf.len() as u64;
             meta = Some(
@@ -676,9 +692,10 @@ pub fn apply_pack(
                 ));
             }
             let mut new_changesets = Vec::new();
-            for id in &incoming {
-                if Ledger::get_changeset(dst.ledger.conn(), *id)?.is_none() {
-                    new_changesets.push(*id);
+            for row in Ledger::changesets(src.ledger.conn())? {
+                let id = row.changeset.id;
+                if Ledger::get_changeset(dst.ledger.conn(), id)?.is_none() {
+                    new_changesets.push(id);
                 }
             }
             new_changesets.sort();
@@ -781,30 +798,23 @@ pub fn read_pack_meta(bytes: &[u8]) -> Result<PackMeta> {
 /// Replace `dst`'s keystore with the one carried by a plain v2 pack. Used once, by clone,
 /// before the first replay.
 pub(crate) fn adopt_pack_keys(dst_wisp_dir: &Path, bytes: &[u8]) -> Result<bool> {
-    let dec = Decoder::new(bytes).map_err(|e| invalid_pack(format!("pack is not zstd: {e}")))?;
-    let mut archive = Archive::new(dec);
-    let want = Path::new(PACK_ROOT).join("keys/keystore.db");
-    for entry in archive
-        .entries()
-        .map_err(|e| invalid_pack(format!("pack is not a tar archive: {e}")))?
-    {
-        let mut entry = entry.map_err(|e| invalid_pack(format!("pack member: {e}")))?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let path = entry.path().map_err(internal)?.to_path_buf();
-        if path == want {
-            let keys = dst_wisp_dir.join("keys");
-            if keys.exists() {
-                std::fs::remove_dir_all(&keys)?;
-            }
-            std::fs::create_dir_all(&keys)?;
-            let mut f = File::create(keys.join("keystore.db"))?;
-            std::io::copy(&mut entry, &mut f).map_err(internal)?;
-            return Ok(true);
-        }
+    let dir = tempfile::tempdir()?;
+    let wisp = dir.path().join("wisp");
+    for d in ["payloads", "keys", "cache", "worktrees"] {
+        std::fs::create_dir_all(wisp.join(d))?;
     }
-    Ok(false)
+    let meta = extract_pack(bytes, &wisp, PackLimits::default())?;
+    if !meta.keys_included {
+        return Ok(false);
+    }
+    let src = wisp.join("keys/keystore.db");
+    let keys = dst_wisp_dir.join("keys");
+    if keys.exists() {
+        std::fs::remove_dir_all(&keys)?;
+    }
+    std::fs::create_dir_all(&keys)?;
+    std::fs::copy(src, keys.join("keystore.db"))?;
+    Ok(true)
 }
 
 #[cfg(test)]

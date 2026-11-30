@@ -152,12 +152,14 @@ pub fn select(events: &[Value], targets: &[Target]) -> Vec<Value> {
         if let Some(o) = e.as_object_mut() {
             o.insert("watch".into(), json!(t.spec));
             o.insert("path".into(), json!(t.path));
-            if let Some(h) = o
-                .get("section")
-                .and_then(|s| s.as_str())
-                .and_then(|s| t.headings.get(s))
-            {
-                o.insert("heading".into(), json!(h));
+            if o.get("op").and_then(|v| v.as_str()) != Some("remove_section") {
+                if let Some(h) = o
+                    .get("section")
+                    .and_then(|s| s.as_str())
+                    .and_then(|s| t.headings.get(s))
+                {
+                    o.insert("heading".into(), json!(h));
+                }
             }
         }
         out.push(e);
@@ -184,16 +186,19 @@ pub fn label(events: &mut [Value], cat: &Value) {
         if e["concept"].as_str() != Some(concept) {
             continue;
         }
-        let heading = e["section"]
-            .as_str()
-            .and_then(|s| headings.get(s))
-            .map(|h| h.to_string());
+        let section = e["section"].as_str().map(|s| s.to_string());
         if let Some(o) = e.as_object_mut() {
             if let Some(p) = cat["path"].as_str() {
                 o.insert("path".into(), json!(p));
             }
-            if let Some(h) = heading {
-                o.insert("heading".into(), json!(h));
+            match section.as_deref().and_then(|s| headings.get(s)) {
+                Some(h) => {
+                    o.insert("heading".into(), json!(h));
+                }
+                None if section.is_some() => {
+                    o.remove("heading");
+                }
+                _ => {}
             }
         }
     }
@@ -241,6 +246,24 @@ mod tests {
         assert_eq!(err.details["code"], "ambiguous_section");
         assert_eq!(err.details["sections"], json!(["S3", "S4"]));
         assert!(target_from_cat("design.md#Nope", &cat()).is_err());
+    }
+
+    #[test]
+    fn label_drops_heading_for_removed_sections() {
+        let mut events = vec![json!({
+            "concept": "C1",
+            "section": "S9",
+            "heading": "Old",
+            "op": "remove_section",
+        })];
+        let cat = json!({
+            "concept": "C1",
+            "path": "design",
+            "sections": [{ "section": "S1", "heading": "Goals" }],
+        });
+        label(&mut events, &cat);
+        assert!(events[0].get("heading").is_none());
+        assert_eq!(events[0]["path"], "design");
     }
 
     #[test]

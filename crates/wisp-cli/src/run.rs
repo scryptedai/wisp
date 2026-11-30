@@ -261,8 +261,8 @@ fn run_watch(
             }
             None => {
                 let v = wisp_engine::runtime::rpc_feed(&wisp_dir, &actor, since, timeout_ms)?;
-                let events = v["events"].as_array().cloned().unwrap_or_default();
                 let head = v["seq"].as_i64().unwrap_or(since);
+                let events = v["events"].as_array().cloned().unwrap_or_default();
                 Ok((events, head))
             }
         }
@@ -302,10 +302,19 @@ fn run_watch(
         if follow {
             use std::io::Write;
             let mut out = std::io::stdout().lock();
+            let mut done = false;
             for e in &matched {
-                let _ = writeln!(out, "{}", serde_json::to_string(e).unwrap_or_default());
+                if writeln!(out, "{}", serde_json::to_string(e).unwrap_or_default()).is_err() {
+                    done = true;
+                    break;
+                }
             }
-            let _ = out.flush();
+            if done || out.flush().is_err() {
+                return Ok(Output::text(
+                    json!({ "cursor": cursor, "events": matched, "targets": described }),
+                    String::new(),
+                ));
+            }
         } else if !matched.is_empty() || deadline.is_none_or(|d| std::time::Instant::now() >= d) {
             let timed_out = matched.is_empty() && wait.is_some();
             let human = if matched.is_empty() {

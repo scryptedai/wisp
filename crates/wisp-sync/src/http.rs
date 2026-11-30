@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use wisp_engine::apply;
 use wisp_engine::repo::{Repository, Unlock};
 use wisp_engine::PayloadStorage;
@@ -103,7 +105,12 @@ impl Drop for HttpHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = t.join();
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(Duration::from_secs(3));
         }
     }
 }
@@ -125,6 +132,7 @@ impl HttpServer {
                 root: root.to_path_buf(),
                 unlock: unlock.clone(),
                 options,
+                stop: None,
             })),
             addr,
         })
@@ -149,6 +157,9 @@ impl HttpServer {
     pub fn spawn(self) -> HttpHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        if let Ok(mut guard) = self.state.lock() {
+            guard.stop = Some(flag.clone());
+        }
         let addr = self.addr.clone();
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::SeqCst) {
@@ -203,6 +214,8 @@ struct HttpState {
     root: std::path::PathBuf,
     unlock: Unlock,
     options: HttpOptions,
+    /// Set when the server runs on a background thread (`spawn`); upload reads abort when set.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 fn authorize(request: &tiny_http::Request, configured: Option<&str>) -> bool {
@@ -267,19 +280,44 @@ fn query_param(query: &str, key: &str) -> Option<String> {
     })
 }
 
-fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>> {
+fn body_read_limit_secs() -> u64 {
+    std::env::var("WISP_HTTP_BODY_READ_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600)
+}
+
+fn read_body(request: &mut tiny_http::Request, stop: Option<&AtomicBool>) -> Result<Vec<u8>> {
     let max = PackLimits::default().max_bytes;
+    let deadline = std::time::Instant::now() + Duration::from_secs(body_read_limit_secs());
+    let mut reader = request.as_reader().take(max + 1);
     let mut body = Vec::new();
-    request
-        .as_reader()
-        .take(max + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| WispError::internal(e.to_string()))?;
-    if body.len() as u64 > max {
-        return Err(
-            WispError::new(ExitCode::Validation, "pack exceeds the size limit")
-                .with_details(json!({ "code": "pack_too_large", "max_bytes": max })),
-        );
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if let Some(s) = stop {
+            if s.load(Ordering::SeqCst) {
+                return Err(WispError::timeout(
+                    "http upload body read interrupted during shutdown",
+                ));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(WispError::timeout("http upload body read timed out"));
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                body.extend_from_slice(&buf[..n]);
+                if body.len() as u64 > max {
+                    return Err(WispError::new(
+                        ExitCode::Validation,
+                        "pack exceeds the size limit",
+                    )
+                    .with_details(json!({ "code": "pack_too_large", "max_bytes": max })));
+                }
+            }
+            Err(e) => return Err(WispError::internal(e.to_string())),
+        }
     }
     Ok(body)
 }
@@ -347,7 +385,9 @@ fn dispatch(state: &Arc<Mutex<HttpState>>, mut request: tiny_http::Request) -> R
             Err(e) => respond_error(request, "pull", &e),
         },
         (tiny_http::Method::Post, V2_PUSH_PATH) => {
-            let result = read_body(&mut request).and_then(|body| v2_push(&guard, query, &body));
+            let stop = guard.stop.as_deref();
+            let result =
+                read_body(&mut request, stop).and_then(|body| v2_push(&guard, query, &body));
             match result {
                 Ok(v) => respond_json(
                     request,
@@ -377,7 +417,7 @@ fn dispatch(state: &Arc<Mutex<HttpState>>, mut request: tiny_http::Request) -> R
                     "v1 pack upload is disabled when signatures are required; use POST /wisp/v2/push",
                 );
             }
-            let body = read_body(&mut request)?;
+            let body = read_body(&mut request, guard.stop.as_deref())?;
             let mut repo = Repository::open(&guard.root, &guard.unlock)?;
             apply_pack_bytes(&mut repo, &body, &guard.unlock)?;
             if Ledger::head(repo.ledger.conn(), wisp_engine::MAIN_REF)?.is_some() {

@@ -709,9 +709,12 @@ fn handle_feed(state: &Arc<Shared>, args: Value) -> RuntimeResponse {
         Ok(g) => g,
         Err(e) => return runtime_err("feed", e),
     };
+    let head = match Ledger::max_seq(repo.ledger.conn()) {
+        Ok(h) => h,
+        Err(e) => return runtime_err("feed", e),
+    };
     match crate::query::feed(&repo, since) {
         Ok(events) => {
-            let head = Ledger::max_seq(repo.ledger.conn()).unwrap_or(0);
             let runtime_seq = state.cache.read().expect("cache").seq;
             RuntimeResponse::ok(
                 "feed",

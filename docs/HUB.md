@@ -55,6 +55,8 @@ All routes sit under the remote URL. Errors use the CLI envelope `{ok:false, com
 
 A client asks for `info` first. A remote that answers 404 or 405 is treated as v1-only: `push` and `pull` use the v1 route, and `clone` refuses.
 
+`POST /wisp/v2/push` and v1 `PUT` uploads enforce a byte cap (`WISP_MAX_PACK_BYTES`, default 4 GiB) and a wall-clock body read limit (`WISP_HTTP_BODY_READ_SECS`, default 600). Exceeding either limit fails with exit 7 (`write_timeout`; HTTP 503).
+
 `info` reply:
 
 ```json

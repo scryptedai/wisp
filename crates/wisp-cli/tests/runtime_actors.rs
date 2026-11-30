@@ -49,13 +49,14 @@ fn serve(root: &Path) -> Runtime {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let runtime = Runtime(child);
     let sock = root.join(".wisp/runtime.sock");
     let deadline = Instant::now() + Duration::from_secs(20);
     while !sock.exists() {
         assert!(Instant::now() < deadline, "runtime did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
-    Runtime(child)
+    runtime
 }
 
 fn bundle() -> tempfile::TempDir {
@@ -108,9 +109,19 @@ fn agent_actors_read_write_and_watch_through_the_socket() {
         assert_eq!(code, 0, "{args:?}: {v}");
     }
 
+    let (v, _) = run(root, "agent-w/1", &["watch", "DESIGN.md", "--wait", "0"]);
+    let since = v["data"]["cursor"].as_i64().unwrap();
     // A watcher that is an agent waits on a section; two other agents write.
     let watcher = wisp(root, "agent-w/1")
-        .args(["subscribe", "DESIGN.md#Risks", "--wait", "30", "--json"])
+        .args([
+            "subscribe",
+            "DESIGN.md#Risks",
+            "--wait",
+            "30",
+            "--since",
+            &since.to_string(),
+            "--json",
+        ])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

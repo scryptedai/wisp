@@ -70,8 +70,9 @@ pub const LOGIN_LONG: &str = "\
 Store a bearer token for a host so `wisp clone`, `push`, and `pull` can use its http(s) remotes.\n\n\
 Default: browser sign-in with a device code (the host publishes /.well-known/wisp-hub.json). \
 With --token-stdin the token is read from stdin. Tokens live in credentials.toml under \
-WISP_CONFIG_DIR (default ~/.config/wisp), mode 0600, and are sent only to their own host over \
-https. WISP_HTTP_TOKEN and WISP_CREDENTIAL_HELPER take precedence. `wisp doc hub`.";
+WISP_CONFIG_DIR (default ~/.config/wisp), mode 0600, and are sent only to their own host. \
+Non-loopback hosts require https unless WISP_ALLOW_INSECURE_HTTP=1; loopback http is allowed. \
+WISP_HTTP_TOKEN and WISP_CREDENTIAL_HELPER follow the same transport rules. `wisp doc hub`.";
 
 pub const EXPORT_LONG: &str = "\
 Exactly one of: --git <dir>, --archive <file>, --html <dir>, or --verify <dir> on an existing export.\n\n\

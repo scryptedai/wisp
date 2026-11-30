@@ -112,8 +112,9 @@ Share a bundle (see **[docs/HUB.md](docs/HUB.md)**):
 ```sh
 wisp serve --http 127.0.0.1:8731            # on the machine that holds the bundle
 wisp clone http://127.0.0.1:8731 kb         # elsewhere: new replica, checked out, remote "origin"
+cd kb
 wisp push                                   # fast-forward only; a diverged push exits 3
-wisp pull && wisp merge origin/main         # after exit 3: merge the tracking ref, then push
+wisp pull; wisp merge origin/main           # pull may exit 3 when diverged; merge the tracking ref, then push
 wisp login wisps.example                    # browser sign-in; token stored per host
 ```
 

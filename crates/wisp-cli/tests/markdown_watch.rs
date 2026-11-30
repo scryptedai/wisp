@@ -199,8 +199,16 @@ fn subscribe_waits_for_a_change_to_its_section() {
 fn follow_streams_one_json_line_per_change_and_names_new_sections() {
     let dir = bundle();
     let root = dir.path();
+    let (v, _) = run(root, "agent-w/1", &["watch", "DESIGN.md", "--wait", "0"]);
+    let since = v["data"]["cursor"].as_i64().unwrap();
     let mut watcher = wisp(root, "agent-w/1")
-        .args(["watch", "DESIGN.md", "--follow"])
+        .args([
+            "watch",
+            "DESIGN.md",
+            "--follow",
+            "--since",
+            &since.to_string(),
+        ])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

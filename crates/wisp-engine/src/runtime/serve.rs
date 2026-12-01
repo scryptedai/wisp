@@ -3,6 +3,7 @@
 use crate::headless::ApplyBatch;
 use crate::manifest::RuntimeSection;
 use crate::repo::{Repository, Unlock, MAIN_REF};
+#[cfg(unix)]
 use crate::runtime::apply_writer::ApplyWriter;
 use crate::runtime::cache::SnapshotCache;
 use crate::runtime::client::set_runtime_serve_thread;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wisp_model::{ChangeId, WispError, WriteTimeoutDetails};
+#[cfg(unix)]
 use wisp_store::Ledger;
 
 /// Entry point for `wisp runtime --serve` and test harnesses.

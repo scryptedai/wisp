@@ -157,15 +157,86 @@ Details:
 .Cm wisp doc cli
 and
 .Pa CONCURRENCY.md .
+.Ss Hosted remotes
+.Bl -tag -width 12n
+.It Cm clone Ar url Op Ar dir
+Create a replica of a bundle from a path,
+.Pa file:// ,
+or an
+.Pa http(s)://
+remote, pull
+.Fl -ref ,
+check it out, and record the source as the remote
+.Cm origin .
+Encrypted bundles need
+.Fl -keys Ar dir .
+.It Cm push Oo Ar remote Oc Oo Ar ref Oc , Cm pull Oo Ar remote Oc Oo Ar ref Oc
+Exchange a ref with a remote (default
+.Cm origin ) .
+HTTP remotes replay changesets and move refs by fast-forward only; a diverged
+push or pull exits 3.
+.It Cm login Ar host , Cm logout Ar host
+Store or forget the bearer token for a host.
+.It Cm serve Fl -http Ar addr
+Serve the replay routes; with
+.Fl -require-signatures ,
+refuse unsigned changesets.
+.El
+.Pp
+Details:
+.Cm wisp doc hub .
+.Ss Plain markdown and watching
+.Bl -tag -width 12n
+.It Cm init Fl -markdown Op Fl -only Ar glob
+Track plain markdown outside the OKF layout.
+Nothing is written into the files: no frontmatter, identifiers, anchors, or
+generated views.
+.Fl -only
+(repeatable) limits the bundle to matching files.
+.It Ar path Ns # Ns Ar heading
+In any profile, a section target may name the section by a heading that occurs
+once in the document.
+.Cm erase
+takes section ids only.
+.It Cm watch Oo Ar target ... Oc , Cm subscribe Oo Ar target ... Oc
+Report changes to the bundle, to documents, or to single sections
+.Pq Ar path Ns # Ns Ar section .
+.Fl -since Ar cursor
+returns the changes after a feed position,
+.Fl -wait Ar seconds
+blocks until the first matching change, and
+.Fl -follow
+streams one JSON object per line.
+Events carry the operation, section, new version, actor, and time, and never
+content.
+.El
+.Pp
+Details:
+.Cm wisp doc markdown
+and
+.Cm wisp doc watch .
 .Ss Environment
 .Bl -tag -width 16n
 .It Ev WISP_ACTOR
 Default actor when
 .Fl -actor
 is omitted.
+.It Ev WISP_CONFIG_DIR
+Directory holding
+.Pa credentials.toml
+(default:
+.Pa ~/.config/wisp ) .
+.It Ev WISP_CREDENTIAL_HELPER
+Command run as
+.Ar helper Cm get Ar host
+to print a bearer token for an HTTP remote.
 .It Ev WISP_DOC_ROOT
 Override documentation directory for
 .Cm wisp doc .
+.It Ev WISP_HTTP_TOKEN
+Bearer token for HTTP remotes (client) and for
+.Cm serve Fl -http
+(server).
 .It Ev WISP_MASTER_KEY
 Master key material (see trust docs).
 .It Ev XDG_DATA_HOME
@@ -216,6 +287,10 @@ Skip in-process subscribers for this invocation.
 Default topic documentation (user install).
 .It Pa ~/.local/share/man/man1/wisp.1
 Default manual page (user install).
+.It Pa ~/.config/wisp/credentials.toml
+Tokens stored by
+.Cm wisp login ,
+one per host, mode 0600.
 .It Pa .wisp/
 Bundle metadata, ledger, keys, cache (per repository).
 .It Pa .wisp/manifest.toml
@@ -235,6 +310,9 @@ or
 .El
 .Sh SEE ALSO
 .Cm wisp doc cli ,
+.Cm wisp doc hub ,
+.Cm wisp doc markdown ,
+.Cm wisp doc watch ,
 .Cm wisp doc erase ,
 .Cm wisp doc merge ,
 .Cm wisp doc search ,

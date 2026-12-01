@@ -3,6 +3,7 @@
 use crate::headless::ApplyBatch;
 use crate::manifest::RuntimeSection;
 use crate::repo::{Repository, Unlock, MAIN_REF};
+#[cfg(unix)]
 use crate::runtime::apply_writer::ApplyWriter;
 use crate::runtime::cache::SnapshotCache;
 use crate::runtime::client::set_runtime_serve_thread;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wisp_model::{ChangeId, WispError, WriteTimeoutDetails};
+#[cfg(unix)]
 use wisp_store::Ledger;
 
 /// Entry point for `wisp runtime --serve` and test harnesses.
@@ -709,9 +711,12 @@ fn handle_feed(state: &Arc<Shared>, args: Value) -> RuntimeResponse {
         Ok(g) => g,
         Err(e) => return runtime_err("feed", e),
     };
+    let head = match Ledger::max_seq(repo.ledger.conn()) {
+        Ok(h) => h,
+        Err(e) => return runtime_err("feed", e),
+    };
     match crate::query::feed(&repo, since) {
         Ok(events) => {
-            let head = Ledger::max_seq(repo.ledger.conn()).unwrap_or(0);
             let runtime_seq = state.cache.read().expect("cache").seq;
             RuntimeResponse::ok(
                 "feed",

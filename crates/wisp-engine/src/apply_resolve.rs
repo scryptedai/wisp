@@ -62,6 +62,10 @@ pub fn apply_with_resolve(
         .clone()
         .or_else(|| default_ref.map(|s| s.to_string()))
         .unwrap_or_else(|| crate::repo::MAIN_REF.to_string());
+    // Headings become ids once, so a conflict on a retitled section still refreshes it.
+    if !repo.manifest.runtime.enabled {
+        crate::headless::name_sections(repo, &ref_name, &mut batch)?;
+    }
     let max = policy.max_attempts.max(1);
     let mut stats = ApplyResolveStats::default();
     let mut last_err: Option<WispError> = None;

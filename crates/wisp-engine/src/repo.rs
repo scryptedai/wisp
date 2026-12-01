@@ -627,6 +627,14 @@ impl Repository {
         self.manifest.save(&self.wisp_dir.join("manifest.toml"))
     }
 
+    /// Whether `rel` is a file wisp generates and never records: the linked-worktree index
+    /// always, and `index.md` / `log.md` when the profile generates views.
+    pub fn is_reserved_path(&self, rel: &str) -> bool {
+        let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+        name == ".wisp-checkout.idx"
+            || (self.profile.generates_views() && wisp_model::is_reserved_file(rel))
+    }
+
     pub fn head(&self, ref_name: &str) -> Result<Option<ChangesetId>> {
         Ledger::head(self.ledger.conn(), ref_name)
     }

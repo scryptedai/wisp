@@ -23,6 +23,10 @@
 }
 ```
 
+## Naming a section by heading
+
+`update_section`, `append_section`, `prepend_section`, and `remove_section` take the section as an id in `"section"`, or as a heading in the path: `"path": "DESIGN.md#Risks"` with no `"section"`. `add_section` takes an id or a heading in `"after"`. The heading must occur once in the document (case and runs of spaces are ignored); none is exit 6, more than one is exit 2 with `error.details.code = "ambiguous_section"` and the candidate ids in `error.details.sections`. The result always reports section ids.
+
 ## Logging patches (`append_section` / `prepend_section`)
 
 For multi-agent **log lines** on an existing section, use delta ops instead of replacing the whole body:

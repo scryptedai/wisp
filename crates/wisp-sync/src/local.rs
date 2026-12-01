@@ -41,6 +41,7 @@ pub fn init_trusted_replica(
     let repo_id = template.manifest.repo.id;
     let repo_scope = template.manifest.repo.scope;
     let storage = template.payload_storage();
+    let track = template.manifest.track.clone();
     let keys_src = template.wisp_dir.join("keys");
     drop(template);
 
@@ -54,6 +55,7 @@ pub fn init_trusted_replica(
     )?;
     dst.manifest.repo.id = repo_id;
     dst.manifest.repo.scope = repo_scope;
+    dst.manifest.track = track;
     dst.manifest.save(&dst.wisp_dir.join("manifest.toml"))?;
     let dst_keys = dst.wisp_dir.join("keys");
     drop(dst);
@@ -127,6 +129,23 @@ pub fn pull(
         "ref": ref_name,
         "head": head.to_string(),
         "ref_updated": updated,
+        "changesets": stats.changesets,
+        "payloads": stats.payloads,
+        "tombstones": stats.tombstones,
+        "scope_keys": stats.scope_keys,
+    }))
+}
+
+/// Copy every record `local` lacks from the replica at `remote_root` without moving a ref.
+/// Erasures on the remote still apply locally (deletions win).
+pub fn fetch(local: &mut Repository, remote_root: &Path, unlock: &Unlock) -> Result<Value> {
+    let remote = Repository::open(remote_root, unlock)?;
+    ensure_same_repo(local, &remote)?;
+    let stats = transfer_cold(&remote, local)?;
+    finish_deletions_mirror(&remote, local)?;
+    Ok(json!({
+        "direction": "fetch",
+        "ref_updated": false,
         "changesets": stats.changesets,
         "payloads": stats.payloads,
         "tombstones": stats.tombstones,
@@ -406,7 +425,7 @@ fn push_ref_fast_forward(
     }
 }
 
-fn is_ancestor(
+pub(crate) fn is_ancestor(
     conn: &rusqlite::Connection,
     ancestor: ChangesetId,
     desc: ChangesetId,

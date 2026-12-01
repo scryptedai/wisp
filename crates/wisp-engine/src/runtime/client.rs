@@ -328,7 +328,7 @@ pub fn guard_direct_open(
         return Ok(());
     }
     Err(WispError::usage(
-        "runtime.enabled: agents must use the runtime socket; start `wisp runtime --serve`",
+        "runtime.enabled: this command opens the store directly, which the runtime reserves for human:* actors; agent actors use the commands served over the socket (cat, pack, search, why, impact, tokens, feed, watch, apply, and the write verbs)",
     )
     .with_details(json!({ "code": "runtime_direct_open_forbidden" })))
 }

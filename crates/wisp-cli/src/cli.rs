@@ -89,11 +89,55 @@ pub enum Command {
     /// Create .wisp/, the repo scope, default policies, and main
     Init {
         dir: Option<PathBuf>,
+        /// OKF version (0.2, 0.1) or `markdown` for plain markdown outside the OKF layout
         #[arg(long, default_value = "0.2")]
         profile: String,
+        /// Shorthand for --profile markdown: no frontmatter required, files left as written
+        #[arg(long, conflicts_with = "profile")]
+        markdown: bool,
+        /// Record only these files (globs relative to the bundle root; repeatable)
+        #[arg(long = "only", value_name = "GLOB")]
+        only: Vec<String>,
         /// Encrypt cold payloads and wrap scope keys with a master key (GDPR crypto-shred attestation)
         #[arg(long)]
         encrypt: bool,
+    },
+    /// Create a new replica of a bundle from a path, file:// or http(s):// remote
+    #[command(long_about = help_text::CLONE_LONG)]
+    Clone {
+        /// Source: a bundle path, file:// URL, or http(s):// remote that speaks wisp/v2
+        url: String,
+        /// Destination directory (default: the last path segment of the URL)
+        dir: Option<PathBuf>,
+        /// Ref to pull and check out
+        #[arg(long, default_value = "main")]
+        r#ref: String,
+        /// Name recorded for the source remote
+        #[arg(long, default_value = "origin")]
+        origin: String,
+        /// Keys directory for an encrypted bundle (from `wisp backup --with-keys`)
+        #[arg(long)]
+        keys: Option<PathBuf>,
+    },
+    /// Sign in to a host and store its token for http(s) remotes
+    #[command(long_about = help_text::LOGIN_LONG)]
+    Login {
+        /// Host or URL (for example wisps.ai)
+        host: String,
+        /// Read a token from stdin instead of signing in through the browser
+        #[arg(long)]
+        token_stdin: bool,
+        /// Account name to record beside a token read from stdin
+        #[arg(long)]
+        user: Option<String>,
+        /// Scopes to request during browser sign-in
+        #[arg(long, default_value = "bundles:read bundles:write")]
+        scope: String,
+    },
+    /// Forget the stored token for a host
+    Logout {
+        /// Host or URL
+        host: String,
     },
     /// Adopt an existing bundle: a plain directory, or --git <repo>
     Import {
@@ -353,6 +397,8 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     /// `stdio://` runs the command as a subprocess and sends a **ColdPack** (same as `wisp serve --stdio`
     /// with `Hello.transport=cold_pack`), e.g. `stdio://ssh user@host 'cd /data/kb && wisp serve --stdio'`.
     Push {
+        /// Remote name or URL
+        #[arg(default_value = "origin")]
         remote: String,
         r#ref: Option<String>,
     },
@@ -361,17 +407,22 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     /// `stdio://` runs `wisp serve --stdio` on the remote and receives a **ColdPack**
     /// (`Hello.transport=cold_pack_pull`, PullRef).
     Pull {
+        /// Remote name or URL
+        #[arg(default_value = "origin")]
         remote: String,
         r#ref: Option<String>,
     },
-    /// Serve a replica (stdio push handler or dumb HTTP pack)
+    /// Serve a replica (stdio push handler or HTTP replay routes)
     #[command(long_about = help_text::SERVE_LONG)]
     Serve {
         #[arg(long)]
         stdio: bool,
-        /// Bind address for GET/PUT /wisp/v1/pack.zst (e.g. 127.0.0.1:8731)
+        /// Bind address for the HTTP replica routes (e.g. 127.0.0.1:8731)
         #[arg(long)]
         http: Option<String>,
+        /// With --http: refuse pushes that carry unsigned or badly signed changesets
+        #[arg(long)]
+        require_signatures: bool,
     },
     /// Profile findings for the ref (or one path)
     Validate {
@@ -423,6 +474,27 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     Feed {
         #[arg(long, default_value_t = 0)]
         since: i64,
+    },
+    /// Follow changes to the bundle, to documents, or to sections (alias: subscribe)
+    #[command(visible_alias = "subscribe", long_about = help_text::WATCH_LONG)]
+    Watch {
+        /// What to watch: <path> or <path>#<section id or heading>. None watches everything
+        targets: Vec<String>,
+        /// Feed position to start after: a number, or `now` (default)
+        #[arg(long, default_value = "now")]
+        since: String,
+        /// Block up to this many seconds for the first matching change, then return
+        #[arg(long, value_name = "SECONDS")]
+        wait: Option<u64>,
+        /// Stream matching changes as JSON lines until interrupted
+        #[arg(long, conflicts_with = "wait")]
+        follow: bool,
+        /// Ref whose documents the targets name
+        #[arg(long)]
+        r#ref: Option<String>,
+        /// Milliseconds between checks
+        #[arg(long, default_value_t = 250, hide = true)]
+        interval_ms: u64,
     },
     /// Search sections (`auto` = BM25 + fuzzy → RI → semantic when built in)
     #[command(long_about = help_text::SEARCH_LONG)]
@@ -561,9 +633,9 @@ before reading bundle paths from disk. See docs/WORKTREE.md."
     /// Create a concept
     Create {
         path: String,
-        /// OKF concept type (e.g. note, table)
+        /// OKF concept type (e.g. note, table). Required unless the bundle is plain markdown
         #[arg(long)]
-        r#type: String,
+        r#type: Option<String>,
         #[arg(long)]
         frontmatter_file: Option<PathBuf>,
         #[arg(long)]
@@ -704,6 +776,9 @@ impl Command {
         match self {
             Command::Doc { .. } => "doc",
             Command::Init { .. } => "init",
+            Command::Clone { .. } => "clone",
+            Command::Login { .. } => "login",
+            Command::Logout { .. } => "logout",
             Command::Import { .. } => "import",
             Command::Status => "status",
             Command::Runtime { .. } => "runtime",
@@ -739,6 +814,7 @@ impl Command {
             Command::Export { .. } => "export",
             Command::Index { .. } => "index",
             Command::Feed { .. } => "feed",
+            Command::Watch { .. } => "watch",
             Command::Search { .. } => "search",
             Command::Pack { .. } => "pack",
             Command::Tokens { .. } => "tokens",

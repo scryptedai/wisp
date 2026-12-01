@@ -12,21 +12,37 @@ use wisp_model::*;
 use wisp_store::{Hot, Ledger, Tombstone};
 
 /// Resolve `<path>[#section]` on a ref to a concept (and optional section).
+///
+/// The section is a section id, or a heading that occurs exactly once in the document
+/// (compared without regard to case or runs of whitespace). A heading that occurs more than
+/// once is a usage error whose details list the candidate ids.
 pub fn resolve_target(
     repo: &mut Repository,
     ref_name: &str,
     spec: &str,
 ) -> Result<(wisp_store::ConceptState, Option<SectionId>)> {
+    resolve_target_with(repo, ref_name, spec, true)
+}
+
+/// [`resolve_target`] that accepts a section only by id. Erasure uses it: what is destroyed
+/// is named exactly.
+pub fn resolve_target_by_id(
+    repo: &mut Repository,
+    ref_name: &str,
+    spec: &str,
+) -> Result<(wisp_store::ConceptState, Option<SectionId>)> {
+    resolve_target_with(repo, ref_name, spec, false)
+}
+
+fn resolve_target_with(
+    repo: &mut Repository,
+    ref_name: &str,
+    spec: &str,
+    headings: bool,
+) -> Result<(wisp_store::ConceptState, Option<SectionId>)> {
     let (path_part, section_part) = match spec.split_once('#') {
         Some((p, s)) => (p, Some(s)),
         None => (spec, None),
-    };
-    let section = match section_part {
-        Some(s) => Some(
-            s.parse::<SectionId>()
-                .map_err(|_| WispError::usage(format!("bad section id {s:?}")))?,
-        ),
-        None => None,
     };
     let path = concept_path_of(path_part);
     let hot = repo.hot(ref_name)?;
@@ -37,15 +53,58 @@ pub fn resolve_target(
         Hot::concept_by_path(conn, &path)?.or(Hot::concept_by_alias(conn, &path)?)
     };
     let concept = concept.ok_or_else(|| WispError::not_found(format!("no concept at {path}")))?;
-    if let Some(s) = section {
-        let st = Hot::section(conn, s)?
-            .ok_or_else(|| WispError::not_found(format!("no section {s} in {path}")))?;
-        if st.concept != concept.concept {
-            return Err(WispError::not_found(format!(
-                "section {s} belongs to another concept"
-            )));
-        }
-    }
+    let section = match section_part {
+        None => None,
+        Some(s) => match s.parse::<SectionId>() {
+            Ok(id) => {
+                if let Some(st) = Hot::section(conn, id)? {
+                    if st.concept != concept.concept {
+                        return Err(WispError::not_found(format!(
+                            "section {id} belongs to another concept"
+                        )));
+                    }
+                } else {
+                    let Some(scope) = Ledger::scope_of_section(repo.ledger.conn(), id)? else {
+                        return Err(WispError::not_found(format!("no section {id} in {path}")));
+                    };
+                    let owner = match scope.kind {
+                        ScopeKind::Section { concept: c, .. } => c,
+                        _ => {
+                            return Err(WispError::not_found(format!("no section {id} in {path}")));
+                        }
+                    };
+                    if owner != concept.concept {
+                        return Err(WispError::not_found(format!(
+                            "section {id} belongs to another concept"
+                        )));
+                    }
+                }
+                Some(id)
+            }
+            Err(_) if !headings => {
+                return Err(WispError::usage(format!("bad section id {s:?}")));
+            }
+            Err(_) => {
+                let want = crate::watch::heading_key(s);
+                let mut hits: Vec<SectionId> = Hot::sections_of(conn, concept.concept)?
+                    .into_iter()
+                    .filter(|st| st.level > 0 && crate::watch::heading_key(&st.heading) == want)
+                    .map(|st| st.section)
+                    .collect();
+                match hits.len() {
+                    1 => hits.pop(),
+                    0 => return Err(WispError::not_found(format!("no section {s:?} in {path}"))),
+                    n => {
+                        let ids: Vec<String> = hits.iter().map(|h| h.to_string()).collect();
+                        return Err(WispError::usage(format!(
+                            "heading {s:?} occurs {n} times in {path}; name the section by id"
+                        ))
+                        .with_details(json!({ "code": "ambiguous_section", "sections": ids })));
+                    }
+                }
+            }
+        },
+    };
     Ok((concept, section))
 }
 
@@ -181,7 +240,7 @@ pub fn group_member(
 ) -> Result<Value> {
     let gid =
         find_group(repo, name)?.ok_or_else(|| WispError::not_found(format!("no group {name}")))?;
-    let (c, section) = resolve_target(repo, ref_name, spec)?;
+    let (c, section) = resolve_target_by_id(repo, ref_name, spec)?;
     let (kind, member) = match section {
         Some(s) => ("section", s.to_string()),
         None => ("concept", c.concept.to_string()),
@@ -241,7 +300,7 @@ pub fn resolve_scopes(
     let tgt = match target {
         EraseTarget::Path(spec) => {
             if let Some((p, _)) = spec.split_once('#') {
-                let (c, section) = resolve_target(repo, ref_name, spec)?;
+                let (c, section) = resolve_target_by_id(repo, ref_name, spec)?;
                 let s = section.expect("section spec");
                 let row = Ledger::scope_of_section(repo.ledger.conn(), s)?
                     .ok_or_else(|| WispError::not_found("section scope"))?;

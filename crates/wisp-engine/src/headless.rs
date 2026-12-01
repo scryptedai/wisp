@@ -207,7 +207,7 @@ fn plan_op(repo: &mut Repository, ref_name: &str, o: &ApplyOp, le: &str) -> Resu
         Op::CreateConcept => {
             let path = concept_path_of(&o.path);
             let checkout_file = format!("{path}.md");
-            if is_reserved_file(&checkout_file) {
+            if repo.is_reserved_path(&checkout_file) {
                 return Err(WispError::refused(format!(
                     "cannot create concept at {:?}: {checkout_file} is reserved (OKF §3.1: index.md and log.md are generated views, not concept documents)",
                     o.path
@@ -216,17 +216,19 @@ fn plan_op(repo: &mut Repository, ref_name: &str, o: &ApplyOp, le: &str) -> Resu
             let cid = ConceptId::new();
             let cscope = ScopeId::new();
             repo.new_scope_key(cscope)?;
-            let type_ = o
-                .r#type
-                .clone()
-                .ok_or_else(|| WispError::usage("create requires --type"))?;
+            // A type is frontmatter; a profile that requires none creates plain documents.
+            let type_ = match &o.r#type {
+                Some(t) => Some(t.clone()),
+                None if !repo.profile.requires_frontmatter() => None,
+                None => return Err(WispError::usage("create requires --type")),
+            };
             let mut p = PlannedOp::new(Op::CreateConcept, Target::Concept { concept: cid }, cscope)
                 .with_new_scope(ScopeKind::Concept { concept: cid })
                 .with_payload(PayloadKind::Path, path.as_bytes().to_vec())
                 .with_precondition(Precondition::PathFree(path.clone()))
                 .with_path(format!("{path}.md"));
             p.policy = PolicyFacts {
-                concept_type: Some(type_),
+                concept_type: type_,
                 ..Default::default()
             };
             Ok(p)
@@ -240,10 +242,14 @@ fn plan_op(repo: &mut Repository, ref_name: &str, o: &ApplyOp, le: &str) -> Resu
             let level = o.level.unwrap_or(2);
             let after = match o.after.as_deref() {
                 None | Some("^") | Some("") => None,
-                Some(k) => Some(
-                    k.parse::<SectionId>()
-                        .map_err(|_| WispError::usage(format!("bad --after {k:?}")))?,
-                ),
+                Some(k) => match k.parse::<SectionId>() {
+                    Ok(id) => Some(id),
+                    // Not an id: a heading of this document.
+                    Err(_) => {
+                        let spec = format!("{}#{}", o.path.split('#').next().unwrap_or(&o.path), k);
+                        resolve_target(repo, ref_name, &spec)?.1
+                    }
+                },
             };
             let body = ensure_trailing_newline(o.content.clone().unwrap_or_default(), le);
             let sid = SectionId::new();
@@ -596,9 +602,33 @@ pub fn apply_direct(
     crate::timing::phase("apply.total", || apply_inner(repo, batch, default_ref))
 }
 
+/// Rewrite section ops whose `path` is `<path>#<heading>` to carry the section id, so the
+/// rest of the write path (preconditions, conflict refresh) sees ids only. The heading must
+/// occur exactly once in the document ([`resolve_target`]).
+pub fn name_sections(repo: &mut Repository, ref_name: &str, batch: &mut ApplyBatch) -> Result<()> {
+    for o in batch.ops.iter_mut() {
+        if o.section.is_some()
+            || !matches!(
+                o.op.as_str(),
+                "update_section" | "append_section" | "prepend_section" | "remove_section"
+            )
+        {
+            continue;
+        }
+        let Some((path, _)) = o.path.split_once('#') else {
+            continue;
+        };
+        let path = path.to_string();
+        let (_, section) = resolve_target(repo, ref_name, &o.path)?;
+        o.path = path;
+        o.section = section;
+    }
+    Ok(())
+}
+
 fn apply_inner(
     repo: &mut Repository,
-    batch: ApplyBatch,
+    mut batch: ApplyBatch,
     default_ref: Option<&str>,
 ) -> Result<Value> {
     let ref_name = batch
@@ -606,6 +636,7 @@ fn apply_inner(
         .clone()
         .or_else(|| default_ref.map(|s| s.to_string()))
         .unwrap_or_else(|| MAIN_REF.to_string());
+    name_sections(repo, &ref_name, &mut batch)?;
     let actor = batch.actor.clone().unwrap_or_else(|| repo.default_actor());
     let le = "\n";
     let mut ops = Vec::with_capacity(batch.ops.len());
@@ -664,21 +695,34 @@ fn apply_inner(
                 };
                 extra.push((oi, e));
             }
-            // The preamble, with the given content.
-            let sid = SectionId::new();
-            let sscope = ScopeId::new();
-            let body = ensure_trailing_newline(o.content.clone().unwrap_or_default(), le);
-            let sb = SectionBody {
-                level: 0,
-                heading: String::new(),
-                heading_line: String::new(),
-                body,
-                after: None,
-                at_start: true,
-            };
-            extra.push((
-                oi,
-                PlannedOp::new(
+            // The content. A profile that keeps identity in the ledger (plain markdown) cuts it
+            // into sections here, so each heading is addressable at once; other profiles keep
+            // it whole as the preamble and section it on the next record.
+            let text = ensure_trailing_newline(o.content.clone().unwrap_or_default(), le);
+            let mut parts: Vec<(u8, String, String, String)> = Vec::new();
+            if repo.profile.writes_identity() {
+                parts.push((0, String::new(), String::new(), text));
+            } else {
+                for s in wisp_parse::sections::section(&text).sections {
+                    parts.push((s.level, s.heading, s.heading_line, s.body));
+                }
+                if parts.first().map(|p| p.0) != Some(0) {
+                    parts.insert(0, (0, String::new(), String::new(), String::new()));
+                }
+            }
+            let mut prev: Option<SectionId> = None;
+            for (level, heading, heading_line, body) in parts {
+                let sid = SectionId::new();
+                let sscope = ScopeId::new();
+                let sb = SectionBody {
+                    level,
+                    heading: heading.clone(),
+                    heading_line,
+                    body,
+                    after: prev,
+                    at_start: level == 0,
+                };
+                let mut add = PlannedOp::new(
                     Op::AddSection,
                     Target::Section {
                         concept: *concept,
@@ -691,8 +735,17 @@ fn apply_inner(
                     section: sid,
                 })
                 .with_payload(PayloadKind::Section, sb.encode())
-                .with_path(p.path.clone().unwrap_or_default()),
-            ));
+                .with_path(p.path.clone().unwrap_or_default());
+                if level != 0 {
+                    add.policy = PolicyFacts {
+                        concept_type: o.r#type.clone(),
+                        section_heading: Some(heading),
+                        ..Default::default()
+                    };
+                    prev = Some(sid);
+                }
+                extra.push((oi, add));
+            }
         }
     }
     // Inputs: an op's own `inputs` replace the batch-level inputs for that op; otherwise the

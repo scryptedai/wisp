@@ -1282,7 +1282,20 @@ pub fn gc(repo: &mut Repository) -> Result<Value> {
 /// `wisp feed --since <seq>`: events never contain content (§14.1).
 pub fn feed(repo: &Repository, since: i64) -> Result<Vec<Value>> {
     let mut out = Vec::new();
+    // (actor, at) per changeset, looked up once.
+    let mut who: std::collections::HashMap<ChangesetId, (String, String)> =
+        std::collections::HashMap::new();
     for (seq, c) in Ledger::changes_since(repo.ledger.conn(), since)? {
+        if let std::collections::hash_map::Entry::Vacant(slot) = who.entry(c.changeset) {
+            let entry = match Ledger::get_changeset(repo.ledger.conn(), c.changeset)? {
+                Some(row) => (
+                    repo.actor_display(row.changeset.actor_id),
+                    row.changeset.at.clone(),
+                ),
+                None => (String::new(), String::new()),
+            };
+            slot.insert(entry);
+        }
         let event = match c.op {
             Op::RemoveSection | Op::Retract => "remove",
             Op::Restore => "restore",
@@ -1296,6 +1309,10 @@ pub fn feed(repo: &Repository, since: i64) -> Result<Vec<Value>> {
             "asset": match &c.target { Target::Asset { asset } => Some(asset.to_string()), _ => None },
             "scope": c.scope.to_string(), "version": c.id.to_string(), "event": event
         });
+        if let Some((actor, at)) = who.get(&c.changeset) {
+            v["actor"] = json!(actor);
+            v["at"] = json!(at);
+        }
         if let Target::Erase { scopes } = &c.target {
             v["scopes"] = json!(scopes.iter().map(|s| s.to_string()).collect::<Vec<_>>());
             // List affected concepts/sections from scope rows.

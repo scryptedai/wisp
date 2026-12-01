@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod acid;
+#[cfg(unix)]
 mod apply_writer;
 mod cache;
 mod client;

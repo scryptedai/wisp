@@ -2,6 +2,8 @@
 
 Wisp bundles use profile **`okf-0.2`** by default. Checkout renders a Google Open Knowledge Format v0.2 tree; validation and renderers live in `crates/wisp-profile`.
 
+A third profile, **`markdown`**, tracks plain markdown outside the OKF layout and writes none of the keys or markers below; see [MARKDOWN.md](./MARKDOWN.md).
+
 ## Wisp extensions (consumers must tolerate unknown keys)
 
 | Key / marker | Role |

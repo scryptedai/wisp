@@ -46,9 +46,20 @@ Pack args include `since_seq`, `body` (default true). When `since_seq` equals th
 
 Apply runs on a writer thread with optional coalesce (`runtime.coalesce`, `runtime.coalesce_window_us`).
 
+`wisp watch` (alias `subscribe`) polls `feed` and `cat` over the socket; see [WATCH.md](./WATCH.md).
+
 `feed` over the socket returns ledger events via `query::feed`: `{since_seq, seq, runtime_seq, events}`. `seq` is the ledger head for the next `--since`; `runtime_seq` is the publish counter used by `pack`. Line streaming uses the CLI `wisp feed` when runtime is off.
 
-`runtime.allow_human_direct` (default true): `human:*` actors may open SQLite for admin commands (`record`, `status`, `merge`, …) while the runtime is up. Tool agents must use the socket.
+## Who may run what
+
+Commands served over the socket run for **any actor**: `agent/…`, `process:…`, and `human:…` alike. The CLI checks only that the socket exists (exit 2, `error.details.code = "runtime_unavailable"` when it does not).
+
+| Commands | With the runtime enabled |
+|----------|--------------------------|
+| `cat`, `pack`, `search`, `why`, `impact`, `tokens`, `feed`, `watch` / `subscribe`, `apply`, `update`, `add-section`, `remove-section`, `set`, `unset`, `create`, `verify`, `lifecycle`, `source add`, `source rm` | Socket, every actor |
+| Everything else (`record`, `status`, `diff`, `log`, `show`, `merge`, `checkout`, `fsck`, sync, …) | Opens SQLite in the calling process; allowed for `human:*` actors when `runtime.allow_human_direct` is true (the default), refused for other actors with exit 2, `error.details.code = "runtime_direct_open_forbidden"` |
+
+`source add` needs `--id` under the runtime: the default id counts the concept's sources, which is a direct read. Bundle policies still apply to socket writes exactly as they do without the runtime (for example, the default policy that refuses `verify` from an agent).
 
 ## Reads vs writes
 
@@ -63,7 +74,7 @@ Apply runs on a writer thread with optional coalesce (`runtime.coalesce`, `runti
 | Command | Role |
 |---------|------|
 | `wisp runtime --serve` | Owns ledger, hot, cache, and the apply writer (required when `runtime.enabled`) |
-| `wisp cat`, `apply`, `pack`, … | Socket RPC when runtime is enabled |
+| `wisp cat`, `apply`, `pack`, `watch`, … | Socket RPC when runtime is enabled, for every actor ([Who may run what](#who-may-run-what)) |
 | `wisp serve` | ColdPack replica (unchanged) |
 
 ## Acceptance battery

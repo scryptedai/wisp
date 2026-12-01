@@ -53,7 +53,6 @@ fn apply_via_cli(cli: &Cli, mut batch: ApplyBatch, default_ref: Option<&str>) ->
     };
     let default_ref = resolved_default.as_deref();
     if manifest.runtime.enabled {
-        wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor_from_cli(cli, &manifest)))?;
         if batch.actor.is_none() {
             batch.actor = Some(actor_from_cli(cli, &manifest));
         }
@@ -75,7 +74,6 @@ fn apply_via_cli(cli: &Cli, mut batch: ApplyBatch, default_ref: Option<&str>) ->
 fn batch_for_flags(cli: &Cli, w: &WriteFlags, mut op: ApplyOp) -> Result<ApplyBatch> {
     let (_root, manifest) = load_manifest(cli)?;
     if manifest.runtime.enabled {
-        wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor_from_cli(cli, &manifest)))?;
         op.base_version = w.base.clone();
         op.note = w.note.clone();
         let mut asserts = Vec::new();
@@ -168,6 +166,188 @@ fn remote_url(repo: &Repository, name: &str) -> Result<String> {
         return Ok(n.to_string());
     }
     Err(WispError::not_found(format!("remote {name:?}")))
+}
+
+fn run_login(host: &str, token_stdin: bool, user: Option<String>, scope: &str) -> CliResult {
+    use wisp_sync::credentials as creds;
+    let (_, name) = creds::origin_of(host)?;
+    let credential = if token_stdin {
+        let mut token = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut token)?;
+        let token = token.trim().to_string();
+        if token.is_empty() {
+            return Err(WispError::usage("no token on stdin"));
+        }
+        creds::HostCredential { token, user }
+    } else {
+        let discovery = creds::discover(host)?;
+        let start = creds::device_start(&discovery, scope)?;
+        eprintln!(
+            "Open {} and enter the code {}",
+            start.verification_uri, start.user_code
+        );
+        if let Some(full) = &start.verification_uri_complete {
+            eprintln!("(or open {full})");
+        }
+        eprintln!("Waiting for approval…");
+        creds::device_poll(&discovery, &start, &std::thread::sleep)?
+    };
+    let account = credential.user.clone();
+    let path = creds::store(host, credential)?;
+    Ok(Output::text(
+        json!({ "host": name, "user": account, "stored": path.display().to_string() }),
+        match &account {
+            Some(u) => format!("Signed in to {name} as {u}"),
+            None => format!("Stored a token for {name}"),
+        },
+    ))
+}
+
+/// `wisp watch`: a filter over the feed, by polling. Works with the runtime (socket) or
+/// directly on the ledger.
+fn run_watch(
+    cli: &Cli,
+    specs: &[String],
+    since: &str,
+    wait: Option<u64>,
+    follow: bool,
+    r#ref: &Option<String>,
+    interval_ms: u64,
+) -> CliResult {
+    use wisp_engine::watch;
+    let (root, manifest) = load_manifest(cli)?;
+    let wisp_dir = root.join(".wisp");
+    let via_runtime = manifest.runtime.enabled;
+    let actor = actor_from_cli(cli, &manifest);
+    let timeout_ms = manifest.runtime.timeout_ms;
+    let mut repo = if via_runtime { None } else { Some(open(cli)?) };
+    let ref_name = match (r#ref, &repo) {
+        (Some(r), _) => r.clone(),
+        (None, Some(repo)) => query::current_ref(repo),
+        (None, None) => wisp_engine::query::current_ref_wisp_dir(&wisp_dir),
+    };
+
+    // A document's `cat` data, from the store this process may open.
+    let cat_doc = |repo: &mut Option<Repository>, path: &str| -> Result<Value> {
+        let cat = match repo.as_mut() {
+            Some(repo) => wisp_engine::headless::cat(repo, &ref_name, path, None)?,
+            None => {
+                wisp_engine::runtime::rpc_cat(&wisp_dir, &actor, &ref_name, path, None, timeout_ms)?
+            }
+        };
+        Ok(if cat.get("concept").is_some() {
+            cat
+        } else {
+            cat["data"].clone()
+        })
+    };
+
+    // Resolve targets once, from each document's sections.
+    let mut targets = Vec::new();
+    for spec in specs {
+        let cat = cat_doc(&mut repo, watch::split_spec(spec).0)?;
+        targets.push(watch::target_from_cat(spec, &cat)?);
+    }
+
+    // One poll: (events after `since`, feed head).
+    let poll = |repo: &Option<Repository>, since: i64| -> Result<(Vec<Value>, i64)> {
+        match repo.as_ref() {
+            Some(repo) => {
+                // Read the head first: a commit that lands after it is picked up by the next
+                // poll instead of being skipped.
+                let head = wisp_store::Ledger::max_seq(repo.ledger.conn())?;
+                let events = query::feed(repo, since)?;
+                Ok((events, head))
+            }
+            None => {
+                let v = wisp_engine::runtime::rpc_feed(&wisp_dir, &actor, since, timeout_ms)?;
+                let head = v["seq"].as_i64().unwrap_or(since);
+                let events = v["events"].as_array().cloned().unwrap_or_default();
+                Ok((events, head))
+            }
+        }
+    };
+
+    let mut cursor: i64 = if since == "now" {
+        poll(&repo, i64::MAX)?.1
+    } else {
+        since
+            .parse()
+            .map_err(|_| WispError::usage("--since takes a feed position or `now`"))?
+    };
+    let described: Vec<Value> = targets
+        .iter()
+        .map(|t| json!({ "watch": t.spec, "path": t.path, "concept": t.concept, "section": t.section }))
+        .collect();
+    let deadline = wait.map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s));
+    loop {
+        let (events, head) = poll(&repo, cursor)?;
+        let mut matched = watch::select(&events, &targets);
+        // Name each event's document and section as they read now. A document that is gone
+        // keeps the names its target resolved to.
+        let mut seen: Vec<String> = Vec::new();
+        for e in &matched {
+            if let Some(c) = e["concept"].as_str() {
+                if !seen.iter().any(|s| s == c) {
+                    seen.push(c.to_string());
+                }
+            }
+        }
+        for c in &seen {
+            if let Ok(cat) = cat_doc(&mut repo, c) {
+                watch::label(&mut matched, &cat);
+            }
+        }
+        cursor = watch::cursor_after(&events, cursor).max(head);
+        if follow {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let mut done = false;
+            for e in &matched {
+                if writeln!(out, "{}", serde_json::to_string(e).unwrap_or_default()).is_err() {
+                    done = true;
+                    break;
+                }
+            }
+            if done || out.flush().is_err() {
+                return Ok(Output::text(
+                    json!({ "cursor": cursor, "events": matched, "targets": described }),
+                    String::new(),
+                ));
+            }
+        } else if !matched.is_empty() || deadline.is_none_or(|d| std::time::Instant::now() >= d) {
+            let timed_out = matched.is_empty() && wait.is_some();
+            let human = if matched.is_empty() {
+                format!("No changes (cursor {cursor})")
+            } else {
+                let mut lines: Vec<String> = matched
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{} {} {}{} by {}",
+                            e["seq"],
+                            e["op"].as_str().unwrap_or("?"),
+                            e["path"]
+                                .as_str()
+                                .unwrap_or(e["concept"].as_str().unwrap_or("")),
+                            e["heading"]
+                                .as_str()
+                                .map(|h| format!("#{h}"))
+                                .unwrap_or_default(),
+                            e["actor"].as_str().unwrap_or("?"),
+                        )
+                    })
+                    .collect();
+                lines.push(format!("cursor {cursor}"));
+                lines.join("\n")
+            };
+            return Ok(Output::text(
+                json!({ "cursor": cursor, "events": matched, "timed_out": timed_out, "targets": described }),
+                human,
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(interval_ms.max(20)));
+    }
 }
 
 fn parse_cs(s: &str) -> Result<ChangesetId> {
@@ -264,9 +444,14 @@ fn empty_op(op: &str, path: &str) -> ApplyOp {
     }
 }
 
+/// `<path>#<section id>` splits into its parts. `<path>#<heading>` stays whole: the engine
+/// resolves the heading against the document when it plans the write.
 fn split_target(target: &str) -> (String, Option<SectionId>) {
     match target.split_once('#') {
-        Some((p, s)) => (p.to_string(), s.parse().ok()),
+        Some((p, s)) => match s.parse() {
+            Ok(id) => (p.to_string(), Some(id)),
+            Err(_) => (target.to_string(), None),
+        },
         None => (target.to_string(), None),
     }
 }
@@ -536,16 +721,27 @@ pub fn run(cli: Cli) -> CliResult {
         Command::Init {
             dir,
             profile,
+            markdown,
+            only,
             encrypt,
         } => {
             let root = dir.clone().unwrap_or(std::env::current_dir()?);
             std::fs::create_dir_all(&root)?;
-            let repo = Repository::init_with(
+            let profile = if *markdown {
+                "markdown"
+            } else {
+                profile.as_str()
+            };
+            let mut repo = Repository::init_with(
                 &root,
                 profile,
                 &unlock(&cli),
                 wisp_engine::InitOptions { encrypt: *encrypt },
             )?;
+            if !only.is_empty() {
+                repo.manifest.track.only = only.clone();
+                repo.manifest.save(&repo.wisp_dir.join("manifest.toml"))?;
+            }
             Ok(Output::text(
                 json!({
                     "root": root.display().to_string(),
@@ -563,6 +759,54 @@ pub fn run(cli: Cli) -> CliResult {
                         "plain"
                     }
                 ),
+            ))
+        }
+        Command::Clone {
+            url,
+            dir,
+            r#ref,
+            origin,
+            keys,
+        } => {
+            let dest = match dir {
+                Some(d) => d.clone(),
+                None => wisp_sync::default_clone_dir(url)?,
+            };
+            let data = wisp_sync::clone_remote(
+                url,
+                &dest,
+                &unlock(&cli),
+                &wisp_sync::CloneOptions {
+                    ref_name: r#ref.clone(),
+                    origin: origin.clone(),
+                    keys: keys.clone(),
+                },
+            )?;
+            let human = format!(
+                "Cloned into {} ({} files, {} at {})",
+                dest.display(),
+                data["files"],
+                r#ref,
+                data["head"].as_str().unwrap_or("no head")
+            );
+            Ok(Output::text(data, human))
+        }
+        Command::Login {
+            host,
+            token_stdin,
+            user,
+            scope,
+        } => run_login(host, *token_stdin, user.clone(), scope),
+        Command::Logout { host } => {
+            let removed = wisp_sync::credentials::remove(host)?;
+            let (_, name) = wisp_sync::credentials::origin_of(host)?;
+            Ok(Output::text(
+                json!({ "host": name, "removed": removed }),
+                if removed {
+                    format!("Signed out of {name}")
+                } else {
+                    format!("No stored credential for {name}")
+                },
             ))
         }
         Command::Import {
@@ -853,7 +1097,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_why(
                     &root.join(".wisp"),
                     &actor,
@@ -880,7 +1123,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_impact(
                     &root.join(".wisp"),
                     &actor,
@@ -907,7 +1149,6 @@ pub fn run(cli: Cli) -> CliResult {
                 wisp_engine::manifest::Manifest::load(&root.join(".wisp/manifest.toml"))?;
             let out = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 let ref_name = r#ref
                     .clone()
                     .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
@@ -1088,7 +1329,6 @@ pub fn run(cli: Cli) -> CliResult {
             }
         }
         Command::Source { cmd } => {
-            let mut repo = open(&cli)?;
             match cmd {
                 SourceCmd::Add {
                     path,
@@ -1098,11 +1338,24 @@ pub fn run(cli: Cli) -> CliResult {
                     author,
                     r#ref,
                 } => {
-                    let ref_name = ref_of(&repo, r#ref);
-                    let (c, _) = wisp_engine::erase::resolve_target(&mut repo, &ref_name, path)?;
-                    let n = {
+                    // The default id counts the concept's sources, which needs the store. Under
+                    // the runtime the write goes over the socket, so the caller names the id.
+                    let (_root, manifest) = load_manifest(&cli)?;
+                    let (ref_name, n) = if manifest.runtime.enabled {
+                        if id.is_none() {
+                            return Err(WispError::usage(
+                                "source add needs --id when the runtime is enabled",
+                            ));
+                        }
+                        (r#ref.clone(), 0)
+                    } else {
+                        let mut repo = open(&cli)?;
+                        let ref_name = ref_of(&repo, r#ref);
+                        let (c, _) =
+                            wisp_engine::erase::resolve_target(&mut repo, &ref_name, path)?;
                         let hot = repo.hot(&ref_name)?;
-                        wisp_store::Hot::sources_of(hot.conn(), c.concept)?.len()
+                        let n = wisp_store::Hot::sources_of(hot.conn(), c.concept)?.len();
+                        (Some(ref_name), n)
                     };
                     let id = id.clone().unwrap_or_else(|| format!("src-{}", n + 1));
                     let mut rec = json!({ "id": id });
@@ -1119,7 +1372,7 @@ pub fn run(cli: Cli) -> CliResult {
                     op.key = Some(id);
                     op.value = Some(rec);
                     let w = WriteFlags {
-                        r#ref: Some(ref_name),
+                        r#ref: ref_name,
                         ..Default::default()
                     };
                     let b = batch_for_flags(&cli, &w, op)?;
@@ -1136,6 +1389,7 @@ pub fn run(cli: Cli) -> CliResult {
                     Ok(Output::json(apply_via_cli(&cli, b, None)?))
                 }
                 SourceCmd::Ls { path, r#ref } => {
+                    let mut repo = open(&cli)?;
                     let ref_name = ref_of(&repo, r#ref);
                     let (c, _) = wisp_engine::erase::resolve_target(&mut repo, &ref_name, path)?;
                     let hot = repo.hot(&ref_name)?;
@@ -1234,22 +1488,45 @@ pub fn run(cli: Cli) -> CliResult {
             let ref_name = ref_of(&repo, r#ref);
             let url = remote_url(&repo, remote)?;
             let target = wisp_sync::parse_remote_url(&url)?;
-            Ok(Output::json(wisp_sync::pull_remote(
+            let named = repo.manifest.remotes.iter().any(|r| &r.name == remote);
+            Ok(Output::json(wisp_sync::pull_remote_named(
                 &mut repo,
                 &target,
                 &ref_name,
                 &unlock(&cli),
+                named.then_some(remote.as_str()),
             )?))
         }
-        Command::Serve { stdio, http } => {
+        Command::Serve {
+            stdio,
+            http,
+            require_signatures,
+        } => {
             let unlock = unlock(&cli);
             if let Some(bind) = http {
                 let repo = open(&cli)?;
-                wisp_sync::serve_http(bind, &repo.root, &unlock)?;
+                let root = repo.root.clone();
+                drop(repo);
+                wisp_sync::serve_http_with(
+                    bind,
+                    &root,
+                    &unlock,
+                    wisp_sync::HttpOptions {
+                        require_signatures: *require_signatures,
+                        token: None,
+                    },
+                )?;
                 return Ok(Output::text(
-                    json!({ "serve": "http", "bind": bind, "pack": "/wisp/v1/pack.zst" }),
-                    format!("HTTP pack server stopped ({bind})"),
+                    json!({
+                        "serve": "http",
+                        "bind": bind,
+                        "routes": ["/wisp/v2/info", "/wisp/v2/pack.zst", "/wisp/v2/push", "/wisp/v1/pack.zst"],
+                    }),
+                    format!("HTTP replica server stopped ({bind})"),
                 ));
+            }
+            if *require_signatures {
+                return Err(WispError::usage("--require-signatures applies to --http"));
             }
             if !stdio {
                 return Err(WispError::usage("serve requires --stdio or --http <addr>"));
@@ -1356,7 +1633,6 @@ pub fn run(cli: Cli) -> CliResult {
             let (root, manifest) = load_manifest(&cli)?;
             if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 let v = wisp_engine::runtime::rpc_feed(
                     &root.join(".wisp"),
                     &actor,
@@ -1394,6 +1670,14 @@ pub fn run(cli: Cli) -> CliResult {
                 exit: ExitCode::Success,
             })
         }
+        Command::Watch {
+            targets,
+            since,
+            wait,
+            follow,
+            r#ref,
+            interval_ms,
+        } => run_watch(&cli, targets, since, *wait, *follow, r#ref, *interval_ms),
         Command::Search {
             query: q,
             mode,
@@ -1410,7 +1694,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_search(
                     &root.join(".wisp"),
                     &actor,
@@ -1465,7 +1748,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_pack(
                     &root.join(".wisp"),
                     &actor,
@@ -1494,7 +1776,6 @@ pub fn run(cli: Cli) -> CliResult {
                 .unwrap_or_else(|| wisp_engine::MAIN_REF.to_string());
             let v = if manifest.runtime.enabled {
                 let actor = actor_from_cli(&cli, &manifest);
-                wisp_engine::runtime::guard_direct_open(&manifest, Some(&actor))?;
                 wisp_engine::runtime::rpc_tokens(
                     &root.join(".wisp"),
                     &actor,
@@ -1672,7 +1953,7 @@ pub fn run(cli: Cli) -> CliResult {
             w,
         } => {
             let mut op = empty_op("create_concept", path);
-            op.r#type = Some(r#type.clone());
+            op.r#type = r#type.clone();
             if let Some(f) = frontmatter_file {
                 let text = std::fs::read_to_string(f)?;
                 let yv: serde_yaml_value::Value = serde_yaml_value::from_str(&text)?;
